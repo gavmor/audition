@@ -369,22 +369,11 @@ export const toString =
     translate: TranslateFn,
     options: ToStringOptions = {includeSource: false},
   ) =>
-  (text: Text): string => {
-    const decorateTranslation = options.includeSource
-      ? (s: string, gloss: Gloss) =>
-          wrapSource(s, serializeGloss("implicit-pointers", gloss))
-      : (s: string) => s
-    return text
-      .map((segment) =>
-        segment.translatable
-          ? decorateTranslation(
-              translate(segment.gloss),
-              segment.gloss,
-            )
-          : segment.string,
-      )
-      .join("")
-  }
+  (text: Text): string =>
+    formatText(
+      (gloss) => [{target: "transliteration", result: translate(gloss)}],
+      {mode: "plain", includeSource: options.includeSource},
+    )(text)
 
 export const formatText =
   (

@@ -208,6 +208,7 @@ export function validateTargetGraphValidated(
   file?: string,
 ): Validated<Diagnostic, void> {
   const visited = new Set<string>()
+  const reportedUnknown = new Set<string>()
 
   function visit(
     name: string,
@@ -216,6 +217,10 @@ export function validateTargetGraphValidated(
   ): Validated<Diagnostic, void> {
     const config = targets[name]
     if (config == null) {
+      if (reportedUnknown.has(name)) {
+        return valid(undefined)
+      }
+      reportedUnknown.add(name)
       return invalid({
         type: "unknown_target",
         target: name,
@@ -360,10 +365,10 @@ export function MultiTargetTranslatorValidated(
         const sourceConfig = targets[sourceName]
         const sourceLexicon = targetLexicons[sourceName] ?? {}
         const sourceReferent = sourceLexicon[lexeme]
-        if (sourceReferent != null && sourceConfig.post.length === 0) {
-          return evalInCurrent(sourceReferent)
+        if (sourceReferent != null) {
+          return applyPostRules(sourceConfig.post, evalInCurrent(sourceReferent))
         }
-        return translateTarget(sourceName, pointer(lexeme))
+        return resolveMissingPointer(sourceName, lexeme, evalInCurrent)
       }
       default:
         throw exhausted(config.fallbackPolicy)
