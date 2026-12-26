@@ -1,4 +1,5 @@
 import {test, expect, equals} from "@benchristel/taste"
+import {concat, constant, times} from "remeda"
 
 test("fill", {
   "fills an array with a value, up to the specified length"() {
@@ -31,10 +32,8 @@ test("fill", {
 
 export const fill =
   <T>(filler: T, length: number) =>
-  (array: Array<T>): Array<T> => {
-    const copy = [...array]
-    for (let i = 0; i < length - array.length; i++) {
-      copy.push(filler)
-    }
-    return copy
-  }
+  (array: Array<T>): Array<T> =>
+    concat(
+      array,
+      times(Math.max(0, length - array.length), constant(filler)),
+    )
