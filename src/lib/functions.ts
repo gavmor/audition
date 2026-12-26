@@ -1,30 +1,49 @@
 import {expect, is, test} from "@benchristel/taste"
+import {pipe} from "remeda"
 
-type PassFn = (<T>(a: T) => T) &
-  (<T1, T2>(a: T1, f1: (a: T1) => T2) => T2) &
-  (<T1, T2, T3>(a: T1, f1: (a: T1) => T2, f2: (a: T2) => T3) => T3) &
-  (<T1, T2, T3, T4>(
-    a: T1,
-    f1: (a: T1) => T2,
-    f2: (a: T2) => T3,
-    f3: (a: T3) => T4,
-  ) => T4) &
-  (<T1, T2, T3, T4, T5>(
-    a: T1,
-    f1: (a: T1) => T2,
-    f2: (a: T2) => T3,
-    f3: (a: T3) => T4,
-    f4: (a: T4) => T5,
-  ) => T5) &
-  (<T1, T2, T3, T4, T5, T6>(
-    a: T1,
-    f1: (a: T1) => T2,
-    f2: (a: T2) => T3,
-    f3: (a: T3) => T4,
-    f4: (a: T4) => T5,
-    f5: (a: T5) => T6,
-  ) => T6)
-;() => _ as PassFn
+export function _<T>(value: T): T
+export function _<T, A>(value: T, op1: (input: T) => A): A
+export function _<T, A, B>(
+  value: T,
+  op1: (input: T) => A,
+  op2: (input: A) => B,
+): B
+export function _<T, A, B, C>(
+  value: T,
+  op1: (input: T) => A,
+  op2: (input: A) => B,
+  op3: (input: B) => C,
+): C
+export function _<T, A, B, C, D>(
+  value: T,
+  op1: (input: T) => A,
+  op2: (input: A) => B,
+  op3: (input: B) => C,
+  op4: (input: C) => D,
+): D
+export function _<T, A, B, C, D, E>(
+  value: T,
+  op1: (input: T) => A,
+  op2: (input: A) => B,
+  op3: (input: B) => C,
+  op4: (input: C) => D,
+  op5: (input: D) => E,
+): E
+export function _<T, A, B, C, D, E, F>(
+  value: T,
+  op1: (input: T) => A,
+  op2: (input: A) => B,
+  op3: (input: B) => C,
+  op4: (input: C) => D,
+  op5: (input: D) => E,
+  op6: (input: E) => F,
+): F
+export function _(
+  value: unknown,
+  ...fns: ReadonlyArray<(input: unknown) => unknown>
+): unknown {
+  return fns.length === 0 ? value : Reflect.apply(pipe, undefined, [value, ...fns])
+}
 
 test("_ (a.k.a. pass)", {
   "passes a value through several functions"() {},
@@ -51,10 +70,3 @@ test("_ (a.k.a. pass)", {
     ;() => _(123, toString) as number
   },
 })
-
-export const _ = ((
-  arg: unknown,
-  ...fns: Array<(a: unknown) => unknown>
-) => {
-  return fns.reduce((a, f) => f(a), arg)
-}) as PassFn
