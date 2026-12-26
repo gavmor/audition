@@ -442,10 +442,13 @@ export const formatText =
                 }
               : {translatable: false as const, string: s.string},
           )
+          const translatableCount = evaluatedInner.filter(
+            (x) => x.translatable,
+          ).length
           const firstMulti = evaluatedInner.find(
             (x) => x.translatable && x.results.length > 1,
           )
-          if (firstMulti && firstMulti.translatable) {
+          if (translatableCount > 1 && firstMulti && firstMulti.translatable) {
             const targetNames = firstMulti.results.map((r) => r.target)
             const renderedBlock = targetNames
               .map((targetName, tIdx) => {
