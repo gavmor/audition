@@ -2,37 +2,125 @@
 # yarn lockfile v1
 
 
-"@benchristel/taste@0.5.0":
-  version "0.5.0"
-  resolved "https://registry.npmjs.org/@benchristel/taste/-/taste-0.5.0.tgz"
-  integrity sha512-xr0QL76NohYOMG94O1Tr9N4piH3SzVztznbbZyUDZRZjivcqqUqVyBuQV/KvNUUg4dbntlMEAkidMLB9whHTIg==
+"@benchristel/taste@^0.8.0":
+  version "0.8.0"
+  resolved "https://registry.npmjs.org/@benchristel/taste/-/taste-0.8.0.tgz"
+  integrity sha512-6W3aYNnw1tyD8Q3Tkw0bHOWeSnSpfk/17jCKUrpT4i6JmeFYjMjoT1JcFY17+kX+TUEXTFAvHr1KpAbINx5Pmg==
+  dependencies:
+    "@longlast/curry" "^0.6.0"
+    "@longlast/equals" "^0.5.8"
+    "@longlast/function-provenance" "^0.0.2"
+    "@longlast/symbols" "^1.1.0"
 
-"@types/node@^18.11.9":
-  version "18.11.9"
-  resolved "https://registry.npmjs.org/@types/node/-/node-18.11.9.tgz"
-  integrity sha512-CRpX21/kGdzjOpFsZSkcrXMGIBWMGNIHXXBVFSH+ggkftxg+XYP20TESbh+zFvFj3EQOl5byk0HTRn1IL6hbqg==
+"@longlast/any-function@^0.0.1":
+  version "0.0.1"
+  resolved "https://registry.npmjs.org/@longlast/any-function/-/any-function-0.0.1.tgz"
+  integrity sha512-VYsFdIrZPM9QOEaEn2WAyNHu8r5N5W3AFg6xgYNtAR9xE/3FbCLRdRHO5rx4/dTs7yW5bPfPgx1JEBojHNxp6A==
 
-husky@^8.0.2:
-  version "8.0.2"
-  resolved "https://registry.npmjs.org/husky/-/husky-8.0.2.tgz"
-  integrity sha512-Tkv80jtvbnkK3mYWxPZePGFpQ/tT3HNSs/sasF9P2YfkMezDl3ON37YN6jUUI4eTg5LcyVynlb6r4eyvOmspvg==
+"@longlast/curry@^0.5.0":
+  version "0.5.2"
+  resolved "https://registry.npmjs.org/@longlast/curry/-/curry-0.5.2.tgz"
+  integrity sha512-dTZMoocIZLeVWddAWEItNkKzS2p91GaGOhUNdkwsNfzeIygrGZb0QD78lYc/0UWA+XPBFQ28I1IKKN8t5kG3Nw==
+  dependencies:
+    "@longlast/symbols" "^1.1.0"
+
+"@longlast/curry@^0.6.0":
+  version "0.6.4"
+  resolved "https://registry.npmjs.org/@longlast/curry/-/curry-0.6.4.tgz"
+  integrity sha512-Zp6ImBnRTvdZNkhtScQ9RoOxlrihji/vz8Z4WmYUYnoV55nABuyup0BPSBRjedvPlSUTWyh/P8SC2ZQGa2ylXQ==
+  dependencies:
+    "@longlast/function-provenance" "^0.0.2"
+    "@longlast/symbols" "^1.1.0"
+
+"@longlast/equals@^0.5.8":
+  version "0.5.11"
+  resolved "https://registry.npmjs.org/@longlast/equals/-/equals-0.5.11.tgz"
+  integrity sha512-D9b4cqGM4cxwJsW1iK72t2fEKt3SAuQTmN17Swt620+T7z19V/PkNy2MC2bHrNiecBcir60RNqJaJwM+nSmUhw==
+  dependencies:
+    "@longlast/any-function" "^0.0.1"
+    "@longlast/curry" "^0.5.0"
+    "@longlast/function-provenance" "^0.0.3"
+    "@longlast/symbols" "^1.1.0"
+
+"@longlast/function-provenance@^0.0.2":
+  version "0.0.2"
+  resolved "https://registry.npmjs.org/@longlast/function-provenance/-/function-provenance-0.0.2.tgz"
+  integrity sha512-XdKsZbqK3VnrC7oSaFNoTxD3VN6fpJVgas80BB6SLNVHarxYBYaZ1O+hhxt5CJuIAHmD0AHds88kKMJnIEZUUw==
+  dependencies:
+    "@longlast/symbols" "^1.1.0"
+
+"@longlast/function-provenance@^0.0.3":
+  version "0.0.3"
+  resolved "https://registry.npmjs.org/@longlast/function-provenance/-/function-provenance-0.0.3.tgz"
+  integrity sha512-z/NDhlb+II0GhjmWFpbpcxOy6NBQ8AegLsLqHL0Vbe6auYwkxsx5z8H2bzzRx/pgNe8MzcwS3AIFCSLjoGxqZg==
+  dependencies:
+    "@longlast/symbols" "^1.1.0"
+
+"@longlast/symbols@^1.1.0":
+  version "1.1.2"
+  resolved "https://registry.npmjs.org/@longlast/symbols/-/symbols-1.1.2.tgz"
+  integrity sha512-Xz0L8085LSDGpVf+RSxP/POUejRN1mLt7Fot/Vq0FcPDdepyTnWO7303J9ZKlFbZKF2RU6PRfVLUzGYGnDDKPw==
+
+"@types/node@^26.6.12":
+  version "26.6.12"
+  resolved "https://registry.npmjs.org/@types/node/-/node-26.6.12.tgz"
+  integrity sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg==
+  dependencies:
+    undici-types "~8.9.0"
+
+"@typescript/typescript-linux-x64@7.1.2":
+  version "7.1.2"
+  resolved "https://registry.npmjs.org/@typescript/typescript-linux-x64/-/typescript-linux-x64-7.1.2.tgz"
+  integrity sha512-LSv/JtN5OWFCbptROBUlqgGaYF1f7oF8jDCvrZiGIUQJZZEfCWI6QPVzV3L/o8at0PavPSzrjVhfUPdpJvg0cg==
+
+husky@^9.1.7:
+  version "9.1.7"
+  resolved "https://registry.npmjs.org/husky/-/husky-9.1.7.tgz"
+  integrity sha512-5gs5ytaNjBrh5Ow3zrvdUUY+0VxIuWVL4i9irt6friV+BqdCfmV11CQTWMiBYWHbXhco+J1kHfTOUkePhCDvMA==
 
 pegjs@^0.10.0:
   version "0.10.0"
   resolved "https://registry.npmjs.org/pegjs/-/pegjs-0.10.0.tgz"
   integrity sha512-qI5+oFNEGi3L5HAxDwN2LA4Gg7irF70Zs25edhjld9QemOgp0CbvMtbFcMvFtEo1OityPrcCzkQFB8JP/hxgow==
 
-prettier@^2.7.1:
-  version "2.7.1"
-  resolved "https://registry.npmjs.org/prettier/-/prettier-2.7.1.tgz"
-  integrity sha512-ujppO+MkdPqoVINuDFDRLClm7D78qbDt0/NR+wp5FqEZOoTNAjPHWj17QRhu7geIHJfcNhRk1XVQmF8Bp3ye+g==
+prettier@^3.10.3:
+  version "3.10.3"
+  resolved "https://registry.npmjs.org/prettier/-/prettier-3.10.3.tgz"
+  integrity sha512-BTnIlluKDaNehpeqxmLdnGWzqQymkp9A7bk0oPcKBeXaTGreVa0Kc/Wmu/T1baKNCbxvDPBVCaRP4ZGCfL16QA==
 
-typescript@^4.9.3:
-  version "4.9.3"
-  resolved "https://registry.npmjs.org/typescript/-/typescript-4.9.3.tgz"
-  integrity sha512-CIfGzTelbKNEnLpLdGFgdyKhG23CKdKgQPOBc+OUNrkJ2vr+KSzsSV5kq5iWhEQbok+quxgGzrAtGWCyU7tHnA==
+typescript@^7.1.2:
+  version "7.1.2"
+  resolved "https://registry.npmjs.org/typescript/-/typescript-7.1.2.tgz"
+  integrity sha512-cdQgy9zeZD9/O33DgeCRmRCC2Krndfwy28I/iE3smiIe94nXIxVHOHTWDa/uVFOXVjsUlc6IWAgtn7cGAVIEog==
+  optionalDependencies:
+    "@typescript/typescript-aix-ppc64" "7.1.2"
+    "@typescript/typescript-android-arm64" "7.1.2"
+    "@typescript/typescript-darwin-arm64" "7.1.2"
+    "@typescript/typescript-darwin-x64" "7.1.2"
+    "@typescript/typescript-freebsd-arm64" "7.1.2"
+    "@typescript/typescript-freebsd-x64" "7.1.2"
+    "@typescript/typescript-linux-arm" "7.1.2"
+    "@typescript/typescript-linux-arm64" "7.1.2"
+    "@typescript/typescript-linux-loong64" "7.1.2"
+    "@typescript/typescript-linux-mips64el" "7.1.2"
+    "@typescript/typescript-linux-ppc64" "7.1.2"
+    "@typescript/typescript-linux-riscv64" "7.1.2"
+    "@typescript/typescript-linux-s390x" "7.1.2"
+    "@typescript/typescript-linux-x64" "7.1.2"
+    "@typescript/typescript-netbsd-arm64" "7.1.2"
+    "@typescript/typescript-netbsd-x64" "7.1.2"
+    "@typescript/typescript-openbsd-arm64" "7.1.2"
+    "@typescript/typescript-openbsd-x64" "7.1.2"
+    "@typescript/typescript-sunos-x64" "7.1.2"
+    "@typescript/typescript-win32-arm64" "7.1.2"
+    "@typescript/typescript-win32-x64" "7.1.2"
 
-yaml@^2.1.3:
-  version "2.1.3"
-  resolved "https://registry.npmjs.org/yaml/-/yaml-2.1.3.tgz"
-  integrity sha512-AacA8nRULjKMX2DvWvOAdBZMOfQlypSFkjcOcu9FalllIDJ1kvlREzcdIZmidQUqqeMv7jorHjq2HlLv/+c2lg==
+undici-types@~8.9.0:
+  version "8.9.0"
+  resolved "https://registry.npmjs.org/undici-types/-/undici-types-8.9.0.tgz"
+  integrity sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==
+
+yaml@^2.9.1:
+  version "2.9.1"
+  resolved "https://registry.npmjs.org/yaml/-/yaml-2.9.1.tgz"
+  integrity sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==
