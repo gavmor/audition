@@ -435,7 +435,7 @@ targets:
       success([
         [
           "a.md.au",
-          '__<span class="au-target au-dinlih">arthyn</span><span class="au-target au-ipa">ɑrθɪn</span><span class="au-target au-transliteration">Arthyn</span>__',
+          '__<span class="au-target au-dinlih">arthyn</span>\n<span class="au-target au-ipa">ɑrθɪn</span>\n<span class="au-target au-transliteration">Arthyn</span>__',
         ],
       ]),
     )

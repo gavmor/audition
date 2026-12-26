@@ -238,7 +238,7 @@ test("RFC Backward-compatibility law: single-target and legacy modes", {
       expect(
         readFileSync(join(dir, "sample.md"), "utf8"),
         is,
-        '  __<x-out><span class="au-target au-transliteration">Arthyn</span><span class="au-target au-ipa">ɑrθyn</span><x-src>bear#CAP#PL</x-src></x-out>__ and __<x-out><span class="au-target au-transliteration">(missing??)</span><span class="au-target au-ipa">(missing??)</span><x-src>missing</x-src></x-out>__.\n',
+        '  __<x-out><span class="au-target au-transliteration">Arthyn</span>\n<span class="au-target au-ipa">ɑrθyn</span><x-src>bear#CAP#PL</x-src></x-out>__ and __<x-out><span class="au-target au-transliteration">(missing??)</span>\n<span class="au-target au-ipa">(missing??)</span><x-src>missing</x-src></x-out>__.\n',
       )
 
       const trLegacy = runAu(["-C", dir, "tr", "bear#CAP", "missing"])
@@ -636,7 +636,7 @@ test("RFC Edge cases & safety: regexes, missing forms, HTML escaping, statelessn
     expect(
       formatted,
       is,
-      'Prose <keep> __<span class="au-target au-transliteration">&lt;arth&gt;</span><span class="au-target au-dinlih">a \u00A0 b</span>__ & more',
+      'Prose <keep> __<span class="au-target au-transliteration">&lt;arth&gt;</span>\n<span class="au-target au-dinlih">a \u00A0 b</span>__ & more',
     )
   },
 

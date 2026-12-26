@@ -31,7 +31,7 @@ import {TranslateFn} from "./translator"
 export type Text = Array<Segment>
 export type Segment =
   | {translatable: false; string: string}
-  | {translatable: true; gloss: Gloss}
+  | {translatable: true; gloss: Gloss; target?: string}
 
 const dummyTranslate = () => ""
 
@@ -207,7 +207,7 @@ test("formatText", {
       result,
       equals,
       success(
-        '__<span class="au-target au-transliteration">bäryn</span><span class="au-target au-ipa">bæɾɪn</span>__',
+        '__<span class="au-target au-transliteration">bäryn</span>\n<span class="au-target au-ipa">bæɾɪn</span>__',
       ),
     )
   },
@@ -229,7 +229,29 @@ test("formatText", {
       result,
       equals,
       success(
-        '__<span class="au-target au-transliteration">A B.</span><span class="au-target au-ipa">/a/ /b/.</span>__',
+        '__<span class="au-target au-transliteration">A B.</span>\n<span class="au-target au-ipa">/a/ /b/.</span>__',
+      ),
+    )
+  },
+
+  "supports @target prefix to select a single target inline"() {
+    const evalWord = (gloss: Gloss) => {
+      const word = serializeGloss("implicit-pointers", gloss)
+      return [
+        {target: "transliteration", result: word.toUpperCase()},
+        {target: "ipa", result: `/${word}/`},
+      ]
+    }
+    const result = _(
+      "Say __@ipa a b__ inline.",
+      parseText,
+      Result.map(formatText(evalWord, {mode: "html"})),
+    )
+    expect(
+      result,
+      equals,
+      success(
+        'Say __<span class="au-target-inline au-ipa">/a/</span> <span class="au-target-inline au-ipa">/b/</span>__ inline.',
       ),
     )
   },
@@ -252,7 +274,7 @@ test("formatText", {
       result,
       equals,
       success(
-        '__<x-out><span class="au-target au-transliteration">bäryn</span><span class="au-target au-ipa">bæɾɪn</span><x-src>bear#PL</x-src></x-out>!__',
+        '__<x-out><span class="au-target au-transliteration">bäryn</span>\n<span class="au-target au-ipa">bæɾɪn</span><x-src>bear#PL</x-src></x-out>!__',
       ),
     )
   },
@@ -366,8 +388,12 @@ export function parseTextValidated(
   for (let i = 0; i < parts.length; i++) {
     const rawSegment = parts[i]
     if (i % 4 === 2) {
+      const targetMatch = rawSegment.match(/^@([a-zA-Z0-9_-]+)[ \t]+([\s\S]*)$/)
+      const targetOverride = targetMatch?.[1]
+      const glossBody = targetMatch ? targetMatch[2] : rawSegment
+      const bodyOffset = offset + (rawSegment.length - glossBody.length)
       segmentValidations.push(
-        ...parseGlossesValidated(raw, rawSegment, offset, file),
+        ...parseGlossesValidated(raw, glossBody, bodyOffset, file, targetOverride),
       )
     } else {
       segmentValidations.push(
@@ -445,11 +471,20 @@ export const formatText =
           const translatableCount = evaluatedInner.filter(
             (x) => x.translatable,
           ).length
+          const hasTargetOverride = inner.some(
+            (s) => s.translatable && s.target !== undefined,
+          )
           const firstMulti = evaluatedInner.find(
             (x) => x.translatable && x.results.length > 1,
           )
-          if (translatableCount > 1 && firstMulti && firstMulti.translatable) {
+          if (
+            !hasTargetOverride &&
+            translatableCount > 1 &&
+            firstMulti &&
+            firstMulti.translatable
+          ) {
             const targetNames = firstMulti.results.map((r) => r.target)
+            const targetSeparator = options.separator ?? "\n"
             const renderedBlock = targetNames
               .map((targetName, tIdx) => {
                 const body = evaluatedInner
@@ -469,21 +504,40 @@ export const formatText =
                 const cls = escapeHtmlAttr(targetName)
                 return `<span class="au-target au-${cls}">${body}</span>`
               })
-              .join("")
+              .join(targetSeparator)
             out.push("__", renderedBlock, "__")
             i = end + 1
             continue
           }
         }
       }
+      if (seg.translatable && seg.target !== undefined) {
+        const allResults = evaluate(seg.gloss)
+        const matched = allResults.find((r) => r.target === seg.target)
+        const val = escapeHtml(matched?.result ?? `(${seg.target}??)`)
+        const wrapped = options.includeSource
+          ? wrapSource(val, serializeGloss("implicit-pointers", seg.gloss), {
+              escape: true,
+            })
+          : val
+        const cls = escapeHtmlAttr(seg.target)
+        out.push(`<span class="au-target-inline au-${cls}">${wrapped}</span>`)
+        i++
+        continue
+      }
       out.push(
         seg.translatable
-          ? formatTargetResults(evaluate(seg.gloss), {
-              mode: options.mode,
-              includeSource: options.includeSource,
-              source: serializeGloss("implicit-pointers", seg.gloss),
-              separator: options.separator,
-            })
+          ? formatTargetResults(
+              seg.target !== undefined
+                ? evaluate(seg.gloss).filter((r) => r.target === seg.target)
+                : evaluate(seg.gloss),
+              {
+                mode: options.mode,
+                includeSource: options.includeSource,
+                source: serializeGloss("implicit-pointers", seg.gloss),
+                separator: options.separator ?? "\n",
+              },
+            )
           : seg.string,
       )
       i++
@@ -496,6 +550,7 @@ function parseGlossesValidated(
   rawSegment: string,
   baseOffset: number,
   file?: string,
+  target?: string,
 ): Array<Validated<Diagnostic, Segment>> {
   const tokens = rawSegment.split(
     /([~`!@\$%&\(\)\-\=\{\}\\\|;:'",<\.>/\? \t\n\r]+)/,
@@ -508,7 +563,13 @@ function parseGlossesValidated(
     if (i % 2 === 0 && s.length) {
       const parsed = parseGlossRaw("implicit-pointers", s)
       if (parsed.type === "success") {
-        results.push(valid({translatable: true, gloss: parsed.value}))
+        results.push(
+          valid({
+            translatable: true,
+            gloss: parsed.value,
+            ...(target !== undefined ? {target} : {}),
+          }),
+        )
       } else {
         const loc = lineAndColumnAt(fullText, offset)
         const relLine = parsed.detail.line ?? 1
