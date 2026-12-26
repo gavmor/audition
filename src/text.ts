@@ -6,10 +6,24 @@ import {
   which,
   debug,
 } from "@benchristel/taste"
-import {Gloss, parseGloss, serializeGloss} from "./gloss"
+import {Gloss, parseGlossRaw, serializeGloss} from "./gloss"
+import {Diagnostic, formatDiagnostics} from "./lib/diagnostic"
 import {_} from "./lib/functions"
 import {failure, Result, success} from "./lib/result"
 import {matches} from "./lib/strings"
+import {
+  invalid,
+  sequence,
+  toResult,
+  valid,
+  Validated,
+} from "./lib/validated"
+import {
+  formatTargetResults,
+  PresentationMode,
+  wrapSource,
+} from "./presentation"
+import {TargetResults} from "./targets"
 import {TranslateFn} from "./translator"
 
 export type Text = Array<Segment>
@@ -82,8 +96,37 @@ test("parse and toString", {
     expect(
       result,
       equals,
-      failure(which(matches(/Failed to parse "\[\["/))),
+      failure(which(matches(/1:27: failed to parse gloss "\[\["/))),
     )
+  },
+
+  "accumulates multiple gloss parse errors across a .md.au document in one pass"() {
+    const doc = [
+      "First __[bad1__ and __ok__.",
+      "Second line has __]bad2__ and __[bad3__!",
+    ].join("\n")
+    const result = parseTextValidated(doc, {file: "story.md.au"})
+    expect(result.type, equals, "invalid")
+    if (result.type === "invalid") {
+      expect(result.errors.length, equals, 3)
+      expect(
+        result.errors.map((e) => e.type),
+        equals,
+        [
+          "document_gloss_parse_error",
+          "document_gloss_parse_error",
+          "document_gloss_parse_error",
+        ],
+      )
+      expect(
+        formatDiagnostics(result.errors),
+        which(
+          matches(
+            /story\.md\.au:1:14: failed to parse gloss "\[bad1"[\s\S]*story\.md\.au:2:19: failed to parse gloss "\]bad2"[\s\S]*story\.md\.au:2:38: failed to parse gloss "\[bad3"/,
+          ),
+        ),
+      )
+    }
   },
 
   "outputs the source glosses if requested"() {
@@ -111,19 +154,215 @@ test("parse and toString", {
   },
 })
 
+test("formatText", {
+  "renders single-target plain text identically to toString"() {
+    const result = _(
+      "the word for bears is __bear#PL__!",
+      parseText,
+      Result.map(
+        formatText(
+          () => [{target: "transliteration", result: "bäryn"}],
+          {mode: "plain"},
+        ),
+      ),
+    )
+    expect(result, equals, success("the word for bears is __bäryn__!"))
+  },
+
+  "renders single-target plain text with -s <x-out>/<x-src>"() {
+    const result = _(
+      "__bear#PL!__",
+      parseText,
+      Result.map(
+        formatText(
+          () => [{target: "transliteration", result: "bäryn"}],
+          {mode: "plain", includeSource: true},
+        ),
+      ),
+    )
+    expect(
+      result,
+      equals,
+      success("__<x-out>bäryn<x-src>bear#PL</x-src></x-out>!__"),
+    )
+  },
+
+  "renders multi-target HTML spans in target order"() {
+    const result = _(
+      "__bear#PL__",
+      parseText,
+      Result.map(
+        formatText(
+          () => [
+            {target: "transliteration", result: "bäryn"},
+            {target: "ipa", result: "bæɾɪn"},
+          ],
+          {mode: "html"},
+        ),
+      ),
+    )
+    expect(
+      result,
+      equals,
+      success(
+        '__<span class="au-target au-transliteration">bäryn</span><span class="au-target au-ipa">bæɾɪn</span>__',
+      ),
+    )
+  },
+
+  "renders multi-target HTML spans with -s <x-out>/<x-src>"() {
+    const result = _(
+      "__bear#PL!__",
+      parseText,
+      Result.map(
+        formatText(
+          () => [
+            {target: "transliteration", result: "bäryn"},
+            {target: "ipa", result: "bæɾɪn"},
+          ],
+          {mode: "html", includeSource: true},
+        ),
+      ),
+    )
+    expect(
+      result,
+      equals,
+      success(
+        '__<x-out><span class="au-target au-transliteration">bäryn</span><span class="au-target au-ipa">bæɾɪn</span><x-src>bear#PL</x-src></x-out>!__',
+      ),
+    )
+  },
+
+  "escapes HTML in rendered content and target attributes without escaping prose"() {
+    const result = _(
+      "<em>Prose</em> __foo__",
+      parseText,
+      Result.map(
+        formatText(
+          () => [
+            {
+              target: 't"bad',
+              result: "<script>alert('xss')</script> & more",
+            },
+          ],
+          {mode: "html"},
+        ),
+      ),
+    )
+    expect(
+      result,
+      equals,
+      success(
+        '<em>Prose</em> __<span class="au-target au-t&quot;bad">&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt; &amp; more</span>__',
+      ),
+    )
+  },
+
+  "preserves unresolved forms across plain, HTML, and -s modes"() {
+    const evalUnresolved = () => [
+      {target: "transliteration", result: "(unknown??)"},
+    ]
+    expect(
+      _(
+        "__unknown__",
+        parseText,
+        Result.map(formatText(evalUnresolved, {mode: "plain"})),
+      ),
+      equals,
+      success("__(unknown??)__"),
+    )
+    expect(
+      _(
+        "__unknown__",
+        parseText,
+        Result.map(
+          formatText(evalUnresolved, {mode: "plain", includeSource: true}),
+        ),
+      ),
+      equals,
+      success("__<x-out>(unknown??)<x-src>unknown</x-src></x-out>__"),
+    )
+    expect(
+      _(
+        "__unknown__",
+        parseText,
+        Result.map(
+          formatText(evalUnresolved, {mode: "html", includeSource: true}),
+        ),
+      ),
+      equals,
+      success(
+        '__<x-out><span class="au-target au-transliteration">(unknown??)</span><x-src>unknown</x-src></x-out>__',
+      ),
+    )
+  },
+
+  "preserves whitespace edge cases"() {
+    const evalWord = () => [{target: "transliteration", result: "x"}]
+    expect(
+      _(
+        "  \t\n__a   b\n\tc__\r\n  ____  ",
+        parseText,
+        Result.map(formatText(evalWord, {mode: "plain"})),
+      ),
+      equals,
+      success("  \t\n__x   x\n\tx__\r\n  ____  "),
+    )
+    expect(
+      _(
+        "  \t\n__a   b__\r\n",
+        parseText,
+        Result.map(formatText(evalWord, {mode: "html"})),
+      ),
+      equals,
+      success(
+        '  \t\n__<span class="au-target au-transliteration">x</span>   <span class="au-target au-transliteration">x</span>__\r\n',
+      ),
+    )
+  },
+})
+
 export function parseText(raw: string): Result<Text, string> {
-  const parseSegment = (
-    rawSegment: string,
-    i: number,
-  ): Array<Result<Segment, string>> => {
-    return i % 4 === 2
-      ? parseGlosses(rawSegment)
-      : [success({translatable: false, string: rawSegment})]
+  return _(
+    parseTextValidated(raw),
+    toResult,
+    Result.mapFailure(formatDiagnostics),
+  )
+}
+
+export function parseTextValidated(
+  raw: string,
+  options: {file?: string} = {},
+): Validated<Diagnostic, Text> {
+  const file = options.file
+  const parts = raw.split(/(__)/)
+  const segmentValidations: Array<Validated<Diagnostic, Segment>> = []
+  let offset = 0
+
+  for (let i = 0; i < parts.length; i++) {
+    const rawSegment = parts[i]
+    if (i % 4 === 2) {
+      segmentValidations.push(
+        ...parseGlossesValidated(raw, rawSegment, offset, file),
+      )
+    } else {
+      segmentValidations.push(
+        valid({translatable: false, string: rawSegment}),
+      )
+    }
+    offset += rawSegment.length
   }
-  return Result.all(raw.split(/(__)/).flatMap(parseSegment))
+
+  return sequence(segmentValidations)
 }
 
 export type ToStringOptions = {includeSource: boolean}
+
+export type FormatTextOptions = {
+  mode: PresentationMode
+  includeSource?: boolean
+  separator?: string
+}
 
 export const toString =
   (
@@ -133,10 +372,7 @@ export const toString =
   (text: Text): string => {
     const decorateTranslation = options.includeSource
       ? (s: string, gloss: Gloss) =>
-          `<x-out>${s}<x-src>${serializeGloss(
-            "implicit-pointers",
-            gloss,
-          )}</x-src></x-out>`
+          wrapSource(s, serializeGloss("implicit-pointers", gloss))
       : (s: string) => s
     return text
       .map((segment) =>
@@ -150,21 +386,83 @@ export const toString =
       .join("")
   }
 
-function parseGlosses(
-  rawSegment: string,
-): Array<Result<Segment, string>> {
-  return rawSegment
-    .split(/([~`!@\$%&\(\)\-\=\{\}\\\|;:'",<\.>/\? \t\n\r]+)/)
-    .map(
-      (s, i) =>
-        (i % 2 === 0 && s.length
-          ? Result.objAll({
-              translatable: success(true),
-              gloss: parseGloss("implicit-pointers", s),
+export const formatText =
+  (
+    evaluate: (gloss: Gloss) => TargetResults,
+    options: FormatTextOptions = {mode: "plain", includeSource: false},
+  ) =>
+  (text: Text): string => {
+    return text
+      .map((segment) =>
+        segment.translatable
+          ? formatTargetResults(evaluate(segment.gloss), {
+              mode: options.mode,
+              includeSource: options.includeSource,
+              source: serializeGloss("implicit-pointers", segment.gloss),
+              separator: options.separator,
             })
-          : success({translatable: false, string: s})) as Result<
-          Segment,
-          string
-        >,
-    )
+          : segment.string,
+      )
+      .join("")
+  }
+
+function parseGlossesValidated(
+  fullText: string,
+  rawSegment: string,
+  baseOffset: number,
+  file?: string,
+): Array<Validated<Diagnostic, Segment>> {
+  const tokens = rawSegment.split(
+    /([~`!@\$%&\(\)\-\=\{\}\\\|;:'",<\.>/\? \t\n\r]+)/,
+  )
+  const results: Array<Validated<Diagnostic, Segment>> = []
+  let offset = baseOffset
+
+  for (let i = 0; i < tokens.length; i++) {
+    const s = tokens[i]
+    if (i % 2 === 0 && s.length) {
+      const parsed = parseGlossRaw("implicit-pointers", s)
+      if (parsed.type === "success") {
+        results.push(valid({translatable: true, gloss: parsed.value}))
+      } else {
+        const loc = lineAndColumnAt(fullText, offset)
+        const relLine = parsed.detail.line ?? 1
+        const line = loc.line + (relLine - 1)
+        const column =
+          relLine === 1
+            ? loc.column + ((parsed.detail.column ?? 1) - 1)
+            : parsed.detail.column ?? 1
+        results.push(
+          invalid({
+            type: "document_gloss_parse_error",
+            input: s,
+            reason: parsed.detail.reason,
+            ...(file !== undefined ? {file} : {}),
+            line,
+            column,
+          }),
+        )
+      }
+    } else {
+      results.push(valid({translatable: false, string: s}))
+    }
+    offset += s.length
+  }
+
+  return results
+}
+
+function lineAndColumnAt(
+  text: string,
+  offset: number,
+): {line: number; column: number} {
+  let line = 1
+  let lastNewline = -1
+  for (let i = 0; i < offset; i++) {
+    if (text[i] === "\n") {
+      line++
+      lastNewline = i
+    }
+  }
+  return {line, column: offset - lastNewline}
 }

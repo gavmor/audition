@@ -2,6 +2,7 @@ import {expect, equals, test, which, is} from "@benchristel/taste"
 // @ts-ignore
 import glossParser from "./generated/gloss-parser"
 import {exhausted} from "./lib/exhaust"
+import {_} from "./lib/functions"
 import {failure, Result, success} from "./lib/result"
 import {matches} from "./lib/strings"
 
@@ -154,10 +155,16 @@ test("parseGloss", {
   },
 })
 
-export function parseGloss(
+export type GlossParseFailure = {
+  reason: string
+  line?: number
+  column?: number
+}
+
+export function parseGlossRaw(
   mode: "implicit-pointers" | "implicit-literals",
   s: string,
-): Result<Gloss, string> {
+): Result<Gloss, GlossParseFailure> {
   const startRule =
     mode === "implicit-pointers"
       ? "GlossWithImplicitPointers"
@@ -165,8 +172,23 @@ export function parseGloss(
   try {
     return success(glossParser.parse(s, {startRule}))
   } catch (e: any) {
-    return failure(`Failed to parse "${s}": ` + e.message)
+    const start = e?.location?.start
+    return failure({
+      reason: e.message,
+      ...(typeof start?.line === "number" ? {line: start.line} : {}),
+      ...(typeof start?.column === "number" ? {column: start.column} : {}),
+    })
   }
+}
+
+export function parseGloss(
+  mode: "implicit-pointers" | "implicit-literals",
+  s: string,
+): Result<Gloss, string> {
+  return _(
+    parseGlossRaw(mode, s),
+    Result.mapFailure((err) => `Failed to parse "${s}": ` + err.reason),
+  )
 }
 
 test("serializeGloss", {

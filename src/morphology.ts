@@ -1,18 +1,61 @@
 import {curry, equals, expect, test, which} from "@benchristel/taste"
+import {Diagnostic, formatDiagnostics} from "./lib/diagnostic"
 import {Mold} from "./lib/mold"
 import {viewCastFailure} from "./lib/mold-view"
 import {failure, Result, success} from "./lib/result"
 import {matches, trimMargin} from "./lib/strings"
-import {parse} from "./lib/yaml"
+import {
+  invalid,
+  map as mapValidated,
+  map2,
+  map3,
+  toResult,
+  traverse,
+  valid,
+  Validated,
+} from "./lib/validated"
+import {parseYamlValidated} from "./lib/yaml"
 import {_} from "./lib/functions"
 import {M} from "./lib/maybe"
-import {stringify} from "querystring"
+import {
+  CapPolicy,
+  compilePostRuleValidated,
+  compileRegexValidated,
+  CompoundFn,
+  convertFrom,
+  FallbackPolicy,
+  fallbackTo,
+  Inflector,
+  PostRule,
+  requireExplicit,
+  TargetConfig,
+} from "./targets"
+
+export type {Inflector} from "./targets"
 
 export type Morphology = {
   inflections: {
     [id: string]: Inflector
   }
-  compound: (a: string, b: string) => string
+  compound: CompoundFn
+  targets?: {
+    [name: string]: TargetConfig
+  }
+  targetOrder?: Array<string>
+}
+
+type FallbackYaml =
+  | string
+  | {convertFrom: string}
+  | {fallbackTo: string}
+
+type TargetYaml = {
+  column: M<string>
+  fallback: M<FallbackYaml>
+  capPolicy: M<string>
+  inflections: M<{[id: string]: Array<[string, string]>}>
+  compound: M<Array<[string, string, string, string]>>
+  post: M<Array<[string, string]>>
 }
 
 type MorphologyYaml = {
@@ -20,7 +63,31 @@ type MorphologyYaml = {
     [id: string]: Array<[string, string]>
   }
   compound: M<Array<[string, string, string, string]>>
+  targets: M<{[name: string]: TargetYaml}>
 }
+
+const fallbackMold: Mold<FallbackYaml> = Mold.either(
+  Mold.string,
+  Mold.struct({convertFrom: Mold.string}),
+  Mold.struct({fallbackTo: Mold.string}),
+)
+
+const targetMold: Mold<TargetYaml> = Mold.struct({
+  column: Mold.optional(Mold.string),
+  fallback: Mold.optional(fallbackMold),
+  capPolicy: Mold.optional(Mold.string),
+  inflections: Mold.optional(
+    Mold.map(Mold.array(Mold.tuple(Mold.string, Mold.string))),
+  ),
+  compound: Mold.optional(
+    Mold.array(
+      Mold.tuple(Mold.string, Mold.string, Mold.string, Mold.string),
+    ),
+  ),
+  post: Mold.optional(
+    Mold.array(Mold.tuple(Mold.string, Mold.string)),
+  ),
+})
 
 const mold: Mold<MorphologyYaml> = Mold.struct({
   inflections: Mold.map(
@@ -31,11 +98,9 @@ const mold: Mold<MorphologyYaml> = Mold.struct({
       Mold.tuple(Mold.string, Mold.string, Mold.string, Mold.string),
     ),
   ),
+  targets: Mold.optional(Mold.map(targetMold)),
 })
 
-export type Inflector = (
-  s: string,
-) => [string, "applied" | "does-not-match"]
 ;() => replace as (pattern: RegExp, replacement: string) => Inflector
 ;() => firstThatApplies as (inflectors: Array<Inflector>) => Inflector
 
@@ -128,7 +193,7 @@ test("parseMorphology", {
       result,
       equals,
       failure(
-        `expected $.inflections to be an object, but got "foobar"`,
+        `morphology schema error: expected $.inflections to be an object, but got "foobar"`,
       ),
     )
   },
@@ -173,41 +238,488 @@ test("parseMorphology", {
       }),
     )
   },
+
+  "parses targets configuration with fallback policies, capPolicy, and post rules"() {
+    const result = parseMorphology(trimMargin`
+      inflections: {}
+      targets:
+        transliteration:
+          column: translation
+          fallback: require-explicit
+          capPolicy: ApplyCap
+        ipa:
+          column: ipa
+          fallback:
+            convertFrom: transliteration
+          capPolicy: NoOp
+          post:
+            - ["th", "θ"]
+        dinlih:
+          fallback:
+            fallbackTo: transliteration
+          capPolicy: NoOp
+          post:
+            - [" ", " \u00A0 "]
+    `)
+    expect(result.type, equals, "success")
+    if (result.type === "success") {
+      expect(
+        result.value.targetOrder,
+        equals,
+        ["transliteration", "ipa", "dinlih"],
+      )
+      expect(result.value.targets?.transliteration, equals, {
+        name: "transliteration",
+        column: "translation",
+        fallbackPolicy: requireExplicit(),
+        capPolicy: "ApplyCap",
+        post: [],
+      })
+      expect(result.value.targets?.ipa, equals, {
+        name: "ipa",
+        column: "ipa",
+        fallbackPolicy: convertFrom("transliteration"),
+        capPolicy: "NoOp",
+        post: [{pattern: /th/, replacement: "θ"}],
+      })
+      expect(result.value.targets?.dinlih, equals, {
+        name: "dinlih",
+        column: "dinlih",
+        fallbackPolicy: fallbackTo("transliteration"),
+        capPolicy: "NoOp",
+        post: [{pattern: / /, replacement: " \u00A0 "}],
+      })
+    }
+  },
+
+  "parses target-specific inflections and compound overrides"() {
+    const result = parseMorphology(trimMargin`
+      inflections: {}
+      targets:
+        ipa:
+          inflections:
+            PL:
+              - ["$", "i"]
+          compound:
+            - ["$", "^", "", ""]
+    `)
+    expect(result.type, equals, "success")
+    if (result.type === "success") {
+      const ipa = result.value.targets?.ipa
+      expect(ipa?.inflections?.PL("kanu"), equals, ["kanui", "applied"])
+      expect(ipa?.compound?.("a", "b"), equals, "ab")
+    }
+  },
+
+  "fails with Result error on invalid post: regex"() {
+    const result = parseMorphology(trimMargin`
+      inflections: {}
+      targets:
+        ipa:
+          post:
+            - ["[unclosed", "x"]
+    `)
+    expect(
+      result,
+      equals,
+      failure(which(matches(/target "ipa" post\[0\]: invalid regex/))),
+    )
+  },
+
+  "fails with Result error on invalid inflection regex"() {
+    const result = parseMorphology(trimMargin`
+      inflections:
+        PL:
+          - ["(unclosed", "x"]
+    `)
+    expect(
+      result,
+      equals,
+      failure(which(matches(/inflections\.PL\[0\]: invalid regex/))),
+    )
+  },
+
+  "fails on invalid capPolicy"() {
+    const result = parseMorphology(trimMargin`
+      inflections: {}
+      targets:
+        ipa:
+          capPolicy: Lowercase
+    `)
+    expect(
+      result,
+      equals,
+      failure(which(matches(/target "ipa": invalid capPolicy/))),
+    )
+  },
+
+  "fails on unknown fallback policy"() {
+    const result = parseMorphology(trimMargin`
+      inflections: {}
+      targets:
+        ipa:
+          fallback: silent
+    `)
+    expect(
+      result,
+      equals,
+      failure(which(matches(/target "ipa": invalid fallback "silent"/))),
+    )
+  },
+
+  "fails on self-referential convertFrom"() {
+    const result = parseMorphology(trimMargin`
+      inflections: {}
+      targets:
+        ipa:
+          fallback:
+            convertFrom: ipa
+    `)
+    expect(
+      result,
+      equals,
+      failure(which(matches(/target "ipa": invalid fallback "ipa": invalid convertFrom/))),
+    )
+  },
+
+  "accumulates multiple independent errors across inflections, compound, and targets in one pass"() {
+    const result = parseMorphologyValidated(
+      trimMargin`
+        inflections:
+          PL:
+            - ["(bad1", "x"]
+            - ["[bad2", "y"]
+        compound:
+          - ["(bad3", "[bad4", "a", "b"]
+        targets:
+          ipa:
+            capPolicy: BadCap
+            fallback: silent
+            post:
+              - ["[bad5", "z"]
+          dinlih:
+            column: ""
+      `,
+      {file: "morphology.yaml"},
+    )
+    expect(result.type, equals, "invalid")
+    if (result.type === "invalid") {
+      expect(result.errors.length, equals, 8)
+      expect(
+        result.errors.map((e) => e.type),
+        equals,
+        [
+          "invalid_regex",
+          "invalid_regex",
+          "invalid_regex",
+          "invalid_regex",
+          "invalid_target_policy",
+          "invalid_target_policy",
+          "invalid_regex",
+          "invalid_target_policy",
+        ],
+      )
+      expect(
+        formatDiagnostics(result.errors),
+        which(
+          matches(
+            /morphology\.yaml: inflections\.PL\[0\]: invalid regex "\(bad1"[\s\S]*morphology\.yaml: inflections\.PL\[1\]: invalid regex "\[bad2"[\s\S]*morphology\.yaml: compound\[0\]\[0\]: invalid regex "\(bad3"[\s\S]*morphology\.yaml: compound\[0\]\[1\]: invalid regex "\[bad4"[\s\S]*morphology\.yaml: target "ipa": invalid fallback "silent": unknown fallback policy[\s\S]*morphology\.yaml: target "ipa": invalid capPolicy "BadCap": expected "ApplyCap" or "NoOp"[\s\S]*morphology\.yaml: target "ipa" post\[0\]: invalid regex "\[bad5"[\s\S]*morphology\.yaml: target "dinlih": invalid column "": column cannot be empty/,
+          ),
+        ),
+      )
+    }
+  },
 })
 
 export function parseMorphology(
   yaml: string,
 ): Result<Morphology, string> {
   return _(
-    parse(yaml),
-    Result.flatMap(castAsMorphology),
-    Result.map(enliven),
+    parseMorphologyValidated(yaml),
+    toResult,
+    Result.mapFailure(formatDiagnostics),
   )
+}
 
-  function enliven(husk: MorphologyYaml): Morphology {
-    return {
-      inflections: {
-        CAP: capitalize,
-        ...mapObject((rules: Array<[string, string]>) =>
-          firstThatApplies(rules.map(enlivenRule)),
-        )(husk.inflections),
+export function parseMorphologyValidated(
+  yaml: string,
+  options: {file?: string} = {},
+): Validated<Diagnostic, Morphology> {
+  const file = options.file
+  const parsed = parseYamlValidated(yaml, file)
+  if (parsed.type === "invalid") {
+    return parsed
+  }
+  const cast = castAsMorphologyValidated(parsed.value, file)
+  if (cast.type === "invalid") {
+    return cast
+  }
+  return enliven(cast.value)
+
+  function enliven(
+    husk: MorphologyYaml,
+  ): Validated<Diagnostic, Morphology> {
+    const inflectionsV = enlivenInflections(husk.inflections, "inflections")
+    const compoundV = enlivenCompound(husk.compound ?? [], "compound")
+    const targetsV =
+      husk.targets == null
+        ? valid(undefined)
+        : enlivenTargets(husk.targets)
+
+    return map3(
+      inflectionsV,
+      compoundV,
+      targetsV,
+      (inflections, comp, targets): Morphology => {
+        const base: Morphology = {
+          inflections: {
+            CAP: capitalize,
+            ...inflections,
+          },
+          compound: comp,
+        }
+        if (targets == null) {
+          return base
+        }
+        return {
+          ...base,
+          targets,
+          targetOrder: Object.keys(husk.targets!),
+        }
       },
-      compound: compound(
-        (husk.compound ?? []).map(([a, b, c, d]) => [
-          new RegExp(a),
-          new RegExp(b),
-          c,
-          d,
-        ]),
-      ),
-    }
+    )
   }
 
-  function enlivenRule([pattern, replacement]: [
-    string,
-    string,
-  ]): Inflector {
-    return replace(new RegExp(pattern), replacement)
+  function enlivenInflections(
+    raw: {[id: string]: Array<[string, string]>},
+    contextPrefix: string,
+  ): Validated<Diagnostic, {[id: string]: Inflector}> {
+    const entries = traverse(
+      Object.entries(raw),
+      ([id, rules]): Validated<Diagnostic, [string, Inflector]> =>
+        _(
+          traverse(rules, ([pattern, replacement], i) =>
+            _(
+              compileRegexValidated(pattern, {
+                context: `${contextPrefix}.${id}[${i}]`,
+                ...(file !== undefined ? {file} : {}),
+              }),
+              mapValidated((re) => replace(re, replacement)),
+            ),
+          ),
+          mapValidated(
+            (inflectors): [string, Inflector] => [
+              id,
+              firstThatApplies(inflectors),
+            ],
+          ),
+        ),
+    )
+    return _(entries, mapValidated(fromEntries))
+  }
+
+  function enlivenCompound(
+    raw: Array<[string, string, string, string]>,
+    contextPrefix: string,
+  ): Validated<Diagnostic, CompoundFn> {
+    const compiledRules = traverse(
+      raw,
+      ([a, b, c, d], i): Validated<Diagnostic, [RegExp, RegExp, string, string]> =>
+        map2(
+          compileRegexValidated(a, {
+            context: `${contextPrefix}[${i}][0]`,
+            ...(file !== undefined ? {file} : {}),
+          }),
+          compileRegexValidated(b, {
+            context: `${contextPrefix}[${i}][1]`,
+            ...(file !== undefined ? {file} : {}),
+          }),
+          (ra, rb) => [ra, rb, c, d],
+        ),
+    )
+    return _(compiledRules, mapValidated(compound))
+  }
+
+  function enlivenTargets(
+    rawTargets: {[name: string]: TargetYaml},
+  ): Validated<Diagnostic, {[name: string]: TargetConfig}> {
+    const entries = traverse(
+      Object.entries(rawTargets),
+      ([name, raw]): Validated<Diagnostic, [string, TargetConfig]> =>
+        _(
+          enlivenTarget(name, raw),
+          mapValidated((cfg): [string, TargetConfig] => [name, cfg]),
+        ),
+    )
+    return _(entries, mapValidated(fromEntries))
+  }
+
+  function enlivenTarget(
+    name: string,
+    raw: TargetYaml,
+  ): Validated<Diagnostic, TargetConfig> {
+    const column = raw.column ?? name
+    const columnV: Validated<Diagnostic, string> =
+      column === ""
+        ? invalid({
+            type: "invalid_target_policy",
+            target: name,
+            field: "column",
+            value: "",
+            reason: "column cannot be empty",
+            ...(file !== undefined ? {file} : {}),
+          })
+        : valid(column)
+
+    const fallbackV = parseFallbackPolicy(name, raw.fallback)
+    const capPolicyV = parseCapPolicy(name, raw.capPolicy)
+    const postV = traverse(raw.post ?? [], ([pattern, replacement], i) =>
+      compilePostRuleValidated(pattern, replacement, {
+        target: name,
+        ruleIndex: i,
+        ...(file !== undefined ? {file} : {}),
+      }),
+    )
+    const inflectionsV =
+      raw.inflections == null
+        ? valid(undefined)
+        : enlivenInflections(
+            raw.inflections,
+            `target "${name}" inflections`,
+          )
+    const compoundV =
+      raw.compound == null
+        ? valid(undefined)
+        : enlivenCompound(raw.compound, `target "${name}" compound`)
+
+    const firstHalf = map3(
+      columnV,
+      fallbackV,
+      capPolicyV,
+      (col, fallbackPolicy, capPolicy) => ({
+        col,
+        fallbackPolicy,
+        capPolicy,
+      }),
+    )
+    const secondHalf = map3(
+      postV,
+      inflectionsV,
+      compoundV,
+      (post, inflections, comp) => ({
+        post,
+        inflections,
+        comp,
+      }),
+    )
+
+    return map2(
+      firstHalf,
+      secondHalf,
+      (
+        {col, fallbackPolicy, capPolicy},
+        {post, inflections, comp},
+      ): TargetConfig => {
+        const config: TargetConfig = {
+          name,
+          column: col,
+          fallbackPolicy,
+          capPolicy,
+          post,
+        }
+        if (inflections != null) {
+          config.inflections = inflections
+        }
+        if (comp != null) {
+          config.compound = comp
+        }
+        return config
+      },
+    )
+  }
+
+  function parseFallbackPolicy(
+    targetName: string,
+    raw: M<FallbackYaml>,
+  ): Validated<Diagnostic, FallbackPolicy> {
+    if (raw == null) {
+      return valid(requireExplicit())
+    }
+    if (typeof raw === "string") {
+      if (raw === "require-explicit" || raw === "RequireExplicit") {
+        return valid(requireExplicit())
+      }
+      return invalid({
+        type: "invalid_target_policy",
+        target: targetName,
+        field: "fallback",
+        value: raw,
+        reason: "unknown fallback policy",
+        ...(file !== undefined ? {file} : {}),
+      })
+    }
+    if ("convertFrom" in raw && "fallbackTo" in raw) {
+      return invalid({
+        type: "invalid_target_policy",
+        target: targetName,
+        field: "fallback",
+        reason: "fallback cannot specify both convertFrom and fallbackTo",
+        ...(file !== undefined ? {file} : {}),
+      })
+    }
+    if ("convertFrom" in raw) {
+      if (raw.convertFrom === "" || raw.convertFrom === targetName) {
+        return invalid({
+          type: "invalid_target_policy",
+          target: targetName,
+          field: "fallback",
+          value: raw.convertFrom,
+          reason: "invalid convertFrom target",
+          ...(file !== undefined ? {file} : {}),
+        })
+      }
+      return valid(convertFrom(raw.convertFrom))
+    }
+    if ("fallbackTo" in raw) {
+      if (raw.fallbackTo === "" || raw.fallbackTo === targetName) {
+        return invalid({
+          type: "invalid_target_policy",
+          target: targetName,
+          field: "fallback",
+          value: raw.fallbackTo,
+          reason: "invalid fallbackTo target",
+          ...(file !== undefined ? {file} : {}),
+        })
+      }
+      return valid(fallbackTo(raw.fallbackTo))
+    }
+    return invalid({
+      type: "invalid_target_policy",
+      target: targetName,
+      field: "fallback",
+      reason: "invalid fallback policy",
+      ...(file !== undefined ? {file} : {}),
+    })
+  }
+
+  function parseCapPolicy(
+    targetName: string,
+    raw: M<string>,
+  ): Validated<Diagnostic, CapPolicy> {
+    if (raw == null || raw === "ApplyCap" || raw === "apply-cap") {
+      return valid("ApplyCap")
+    }
+    if (raw === "NoOp" || raw === "no-op") {
+      return valid("NoOp")
+    }
+    return invalid({
+      type: "invalid_target_policy",
+      target: targetName,
+      field: "capPolicy",
+      value: raw,
+      reason: 'expected "ApplyCap" or "NoOp"',
+      ...(file !== undefined ? {file} : {}),
+    })
   }
 }
 
@@ -259,10 +771,21 @@ export const compound = curry(
   "compound",
 )
 
-function castAsMorphology(
+function castAsMorphologyValidated(
   obj: unknown,
-): Result<MorphologyYaml, string> {
-  return _(mold(obj, []), Result.mapFailure(viewCastFailure))
+  file?: string,
+): Validated<Diagnostic, MorphologyYaml> {
+  const result = mold(obj, [])
+  switch (result.type) {
+    case "success":
+      return valid(result.value)
+    case "failure":
+      return invalid({
+        type: "morphology_schema_error",
+        message: viewCastFailure(result.detail),
+        ...(file !== undefined ? {file} : {}),
+      })
+  }
 }
 
 function mapObject<T, U>(
@@ -275,4 +798,14 @@ function mapObject<T, U>(
     }
     return ret
   }
+}
+
+function fromEntries<T>(
+  pairs: Array<[string, T]>,
+): {[key: string]: T} {
+  const ret: {[key: string]: T} = {}
+  for (const [k, v] of pairs) {
+    ret[k] = v
+  }
+  return ret
 }
