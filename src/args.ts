@@ -207,7 +207,7 @@ export function parseAuArgs(raw: Args): Result<AuArgs, string> {
 
   return _(
     parseTargetsOption(raw),
-    Result.flatMap((targets) => {
+    Result.flatMap((targets): Result<AuArgs, string> => {
       const targetFlag = targets !== undefined ? {targets} : {}
       switch (raw.positionalArgs[0]) {
         case undefined:
