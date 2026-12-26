@@ -1,17 +1,37 @@
-import {expect, is, test} from "@benchristel/taste"
-import {LexiconIndex} from "./lexicon"
+import {equals, expect, is, test, which} from "@benchristel/taste"
+import {LexiconIndex, TargetLexicons} from "./lexicon"
+import {Diagnostic, formatDiagnostics} from "./lib/diagnostic"
 import {_} from "./lib/functions"
 import {Maybe} from "./lib/maybe"
 import {compound, Gloss, inflection, literal, pointer} from "./gloss"
 import {get} from "./lib/objects"
 import {exhausted} from "./lib/exhaust"
+import {failure, Result, success} from "./lib/result"
+import {matches} from "./lib/strings"
 import {
+  invalid,
+  map as mapValidated,
+  toResult,
+  traverse,
+  valid,
+  Validated,
+} from "./lib/validated"
+import {
+  capitalize,
   Morphology,
   replace,
   compound as makeCompound,
 } from "./morphology"
+import {
+  applyPostRules,
+  OutputMode,
+  requireExplicit,
+  TargetConfig,
+  TargetResults,
+} from "./targets"
 
 export type TranslateFn = (gloss: Gloss) => string
+export type MultiTargetTranslateFn = (gloss: Gloss) => TargetResults<string>
 ;() => Translator as (lexiconIndex: LexiconIndex) => TranslateFn
 
 test("a Translator", {
@@ -165,3 +185,601 @@ export function Translator(
     return `(${s}??)`
   }
 }
+
+function noopCap(s: string): [string, "applied" | "does-not-match"] {
+  return [s, "applied"]
+}
+
+export function defaultTargetConfigs(): {[name: string]: TargetConfig} {
+  return {
+    transliteration: {
+      name: "transliteration",
+      column: "translation",
+      fallbackPolicy: requireExplicit(),
+      capPolicy: "ApplyCap",
+      post: [],
+    },
+  }
+}
+
+export function validateTargetGraphValidated(
+  requestedTargets: Array<string>,
+  targets: {[name: string]: TargetConfig},
+  file?: string,
+): Validated<Diagnostic, void> {
+  const visited = new Set<string>()
+  const reportedUnknown = new Set<string>()
+
+  function visit(
+    name: string,
+    visiting: Array<string>,
+    fromTarget?: string,
+  ): Validated<Diagnostic, void> {
+    const config = targets[name]
+    if (config == null) {
+      if (reportedUnknown.has(name)) {
+        return valid(undefined)
+      }
+      reportedUnknown.add(name)
+      return invalid({
+        type: "unknown_target",
+        target: name,
+        ...(fromTarget != null ? {referencedFrom: fromTarget} : {}),
+        ...(file !== undefined ? {file} : {}),
+      })
+    }
+    const cycleStart = visiting.indexOf(name)
+    if (cycleStart !== -1) {
+      const cycle = [...visiting.slice(cycleStart), name]
+      return invalid({
+        type: "cyclic_fallback",
+        cycle,
+        ...(file !== undefined ? {file} : {}),
+      })
+    }
+    if (visited.has(name)) {
+      return valid(undefined)
+    }
+    if (
+      config.fallbackPolicy.type === "convert-from" ||
+      config.fallbackPolicy.type === "fallback-to"
+    ) {
+      const depResult = visit(
+        config.fallbackPolicy.sourceTarget,
+        [...visiting, name],
+        name,
+      )
+      if (depResult.type === "invalid") {
+        return depResult
+      }
+    }
+    visited.add(name)
+    return valid(undefined)
+  }
+
+  return _(
+    traverse(requestedTargets, (name) => visit(name, [])),
+    mapValidated(() => undefined),
+  )
+}
+
+export function MultiTargetTranslator(
+  targetLexicons: TargetLexicons,
+  morphology: Morphology,
+  outputMode: OutputMode,
+): Result<MultiTargetTranslateFn, string> {
+  return _(
+    MultiTargetTranslatorValidated(targetLexicons, morphology, outputMode),
+    toResult,
+    Result.mapFailure(formatDiagnostics),
+  )
+}
+
+export function MultiTargetTranslatorValidated(
+  targetLexicons: TargetLexicons,
+  morphology: Morphology,
+  outputMode: OutputMode,
+  options: {file?: string} = {},
+): Validated<Diagnostic, MultiTargetTranslateFn> {
+  const targets = morphology.targets ?? defaultTargetConfigs()
+  const requestedTargets =
+    outputMode.type === "single" ? [outputMode.target] : outputMode.targets
+
+  const validation = validateTargetGraphValidated(
+    requestedTargets,
+    targets,
+    options.file,
+  )
+  if (validation.type === "invalid") {
+    return validation
+  }
+
+  function translateTarget(targetName: string, gloss: Gloss): string {
+    const config = targets[targetName]
+    const evaluated = evalInTarget(targetName, gloss)
+    return applyPostRules(config.post, evaluated)
+  }
+
+  function evalInTarget(targetName: string, gloss: Gloss): string {
+    const config = targets[targetName]
+    const lexiconIndex = targetLexicons[targetName] ?? {}
+    const baseInflections = config.inflections ?? morphology.inflections
+    const inflections = {
+      ...baseInflections,
+      CAP:
+        config.capPolicy === "NoOp"
+          ? noopCap
+          : baseInflections.CAP ?? morphology.inflections.CAP ?? capitalize,
+    }
+    const compoundFn = config.compound ?? morphology.compound
+
+    return evalGloss(gloss)
+
+    function evalGloss(g: Gloss): string {
+      switch (g.type) {
+        case "literal":
+          return g.string
+        case "pointer": {
+          const referent = lexiconIndex[g.lexeme]
+          if (referent != null) {
+            return evalGloss(referent)
+          }
+          return resolveMissingPointer(targetName, g.lexeme, evalGloss)
+        }
+        case "inflection":
+          return g.inflections.reduce(
+            (stem, inf) =>
+              _(inflections, get(inf))?.(stem)?.[0] ??
+              untranslatable(`${stem}#${inf}`),
+            evalGloss(g.stem),
+          )
+        case "compound":
+          if (g.elements.length === 0) return ""
+          return g.elements.map(evalGloss).reduce(compoundFn)
+        default:
+          throw exhausted(g)
+      }
+    }
+  }
+
+  function resolveMissingPointer(
+    targetName: string,
+    lexeme: string,
+    evalInCurrent: (g: Gloss) => string,
+  ): string {
+    const config = targets[targetName]
+    switch (config.fallbackPolicy.type) {
+      case "require-explicit":
+        return untranslatable(lexeme)
+      case "fallback-to": {
+        const sourceName = config.fallbackPolicy.sourceTarget
+        const sourceLexicon = targetLexicons[sourceName] ?? {}
+        const sourceReferent = sourceLexicon[lexeme]
+        if (sourceReferent != null) {
+          return evalInCurrent(sourceReferent)
+        }
+        return resolveMissingPointer(sourceName, lexeme, evalInCurrent)
+      }
+      case "convert-from": {
+        const sourceName = config.fallbackPolicy.sourceTarget
+        const sourceConfig = targets[sourceName]
+        const sourceLexicon = targetLexicons[sourceName] ?? {}
+        const sourceReferent = sourceLexicon[lexeme]
+        if (sourceReferent != null) {
+          return applyPostRules(sourceConfig.post, evalInCurrent(sourceReferent))
+        }
+        return resolveMissingPointer(sourceName, lexeme, evalInCurrent)
+      }
+      default:
+        throw exhausted(config.fallbackPolicy)
+    }
+  }
+
+  function untranslatable(s: string): string {
+    return `(${s}??)`
+  }
+
+  return valid((gloss: Gloss): TargetResults<string> =>
+    requestedTargets.map((target) => ({
+      target,
+      result: translateTarget(target, gloss),
+    })),
+  )
+}
+
+test("MultiTargetTranslator", {
+  "evaluates single-target default identically to Translator when morphology.targets is omitted"() {
+    const morphology: Morphology = {
+      inflections: {
+        CAP: capitalize,
+        PL: replace(/$/, "ec"),
+      },
+      compound: makeCompound([[/(u)$/, /^(w)/, "$1", "ff"]]),
+    }
+    const lex = {
+      dog: literal("kanu"),
+      hound: pointer("dog"),
+    }
+    const legacy = Translator(lex, morphology)
+    const multi = Result.assert(
+      MultiTargetTranslator({transliteration: lex}, morphology, {
+        type: "single",
+        target: "transliteration",
+      }),
+    )
+
+    const g1 = inflection(pointer("hound"), ["PL", "CAP"])
+    expect(multi(g1), equals, [{target: "transliteration", result: legacy(g1)}])
+
+    const g2 = pointer("missing")
+    expect(multi(g2), equals, [{target: "transliteration", result: legacy(g2)}])
+  },
+
+  "evaluates each requested target in configured order"() {
+    const morphology: Morphology = {
+      inflections: {CAP: capitalize},
+      compound: makeCompound([]),
+      targets: {
+        transliteration: {
+          name: "transliteration",
+          column: "translation",
+          fallbackPolicy: {type: "require-explicit"},
+          capPolicy: "ApplyCap",
+          post: [],
+        },
+        ipa: {
+          name: "ipa",
+          column: "ipa",
+          fallbackPolicy: {type: "convert-from", sourceTarget: "transliteration"},
+          capPolicy: "NoOp",
+          post: [
+            {pattern: /th/, replacement: "θ"},
+            {pattern: /a/, replacement: "ɑ"},
+          ],
+        },
+        dinlih: {
+          name: "dinlih",
+          column: "dinlih",
+          fallbackPolicy: {type: "convert-from", sourceTarget: "transliteration"},
+          capPolicy: "NoOp",
+          post: [{pattern: / /, replacement: " \u00A0 "}],
+        },
+      },
+    }
+    const lexicons: TargetLexicons = {
+      transliteration: {path: literal("atha bar")},
+      ipa: {},
+      dinlih: {},
+    }
+
+    const evalOrdered = Result.assert(
+      MultiTargetTranslator(lexicons, morphology, {
+        type: "multi",
+        targets: ["dinlih", "ipa", "transliteration"],
+      }),
+    )
+    expect(evalOrdered(pointer("path")), equals, [
+      {target: "dinlih", result: "atha \u00A0 bar"},
+      {target: "ipa", result: "ɑθɑ bɑr"},
+      {target: "transliteration", result: "atha bar"},
+    ])
+  },
+
+  "enforces target independence regardless of target order or subset"() {
+    const morphology: Morphology = {
+      inflections: {CAP: capitalize},
+      compound: makeCompound([]),
+      targets: {
+        transliteration: {
+          name: "transliteration",
+          column: "translation",
+          fallbackPolicy: {type: "require-explicit"},
+          capPolicy: "ApplyCap",
+          post: [],
+        },
+        ipa: {
+          name: "ipa",
+          column: "ipa",
+          fallbackPolicy: {type: "convert-from", sourceTarget: "transliteration"},
+          capPolicy: "NoOp",
+          post: [{pattern: /a/, replacement: "ɑ"}],
+        },
+      },
+    }
+    const lexicons: TargetLexicons = {
+      transliteration: {dog: literal("kanu")},
+      ipa: {},
+    }
+
+    const ipaAlone = Result.assert(
+      MultiTargetTranslator(lexicons, morphology, {
+        type: "single",
+        target: "ipa",
+      }),
+    )
+    const ipaWithTrans = Result.assert(
+      MultiTargetTranslator(lexicons, morphology, {
+        type: "multi",
+        targets: ["ipa", "transliteration"],
+      }),
+    )
+
+    expect(
+      ipaWithTrans(inflection(pointer("dog"), ["CAP"]))[0],
+      equals,
+      ipaAlone(inflection(pointer("dog"), ["CAP"]))[0],
+    )
+    expect(ipaAlone(inflection(pointer("dog"), ["CAP"])), equals, [
+      {target: "ipa", result: "kɑnu"},
+    ])
+  },
+
+  "preserves nested gloss evaluation and target overrides across multi-target resolution"() {
+    const morphology: Morphology = {
+      inflections: {
+        CAP: capitalize,
+        PL: replace(/$/, "ec"),
+      },
+      compound: makeCompound([]),
+      targets: {
+        transliteration: {
+          name: "transliteration",
+          column: "translation",
+          fallbackPolicy: {type: "require-explicit"},
+          capPolicy: "ApplyCap",
+          post: [],
+        },
+        ipa: {
+          name: "ipa",
+          column: "ipa",
+          fallbackPolicy: {type: "convert-from", sourceTarget: "transliteration"},
+          capPolicy: "NoOp",
+          post: [{pattern: /a/, replacement: "ɑ"}],
+        },
+      },
+    }
+    const lexicons: TargetLexicons = {
+      transliteration: {
+        dog: literal("kanu"),
+        bear: literal("arth"),
+        hound: pointer("dog"),
+        beardog: compound([pointer("bear"), pointer("dog")]),
+      },
+      ipa: {
+        dog: literal("ˈkɑnu"),
+      },
+    }
+
+    const evalFn = Result.assert(
+      MultiTargetTranslator(lexicons, morphology, {
+        type: "multi",
+        targets: ["transliteration", "ipa"],
+      }),
+    )
+
+    expect(evalFn(pointer("hound")), equals, [
+      {target: "transliteration", result: "kanu"},
+      {target: "ipa", result: "ˈkɑnu"},
+    ])
+    expect(evalFn(inflection(pointer("beardog"), ["CAP"])), equals, [
+      {target: "transliteration", result: "Arthkanu"},
+      {target: "ipa", result: "ɑrthˈkɑnu"},
+    ])
+  },
+
+  "enforces RequireExplicit vs FallbackTo without silent fallback to translation"() {
+    const morphology: Morphology = {
+      inflections: {CAP: capitalize},
+      compound: makeCompound([]),
+      targets: {
+        transliteration: {
+          name: "transliteration",
+          column: "translation",
+          fallbackPolicy: {type: "require-explicit"},
+          capPolicy: "ApplyCap",
+          post: [],
+        },
+        ipa: {
+          name: "ipa",
+          column: "ipa",
+          fallbackPolicy: {type: "require-explicit"},
+          capPolicy: "NoOp",
+          post: [],
+        },
+        dinlih: {
+          name: "dinlih",
+          column: "dinlih",
+          fallbackPolicy: {type: "fallback-to", sourceTarget: "transliteration"},
+          capPolicy: "NoOp",
+          post: [],
+        },
+      },
+    }
+    const lexicons: TargetLexicons = {
+      transliteration: {dog: literal("kanu")},
+      ipa: {},
+      dinlih: {},
+    }
+
+    const evalFn = Result.assert(
+      MultiTargetTranslator(lexicons, morphology, {
+        type: "multi",
+        targets: ["transliteration", "ipa", "dinlih"],
+      }),
+    )
+
+    expect(evalFn(inflection(pointer("dog"), ["CAP"])), equals, [
+      {target: "transliteration", result: "Kanu"},
+      {target: "ipa", result: "(dog??)"},
+      {target: "dinlih", result: "kanu"},
+    ])
+  },
+
+  "supports target-specific inflections and compound overrides with capPolicy"() {
+    const morphology: Morphology = {
+      inflections: {
+        CAP: capitalize,
+        PL: replace(/$/, "s"),
+      },
+      compound: makeCompound([]),
+      targets: {
+        transliteration: {
+          name: "transliteration",
+          column: "translation",
+          fallbackPolicy: {type: "require-explicit"},
+          capPolicy: "ApplyCap",
+          post: [],
+        },
+        ipa: {
+          name: "ipa",
+          column: "ipa",
+          fallbackPolicy: {type: "convert-from", sourceTarget: "transliteration"},
+          capPolicy: "NoOp",
+          inflections: {PL: replace(/$/, "z")},
+          compound: (a, b) => `${a}.${b}`,
+          post: [],
+        },
+      },
+    }
+    const lexicons: TargetLexicons = {
+      transliteration: {
+        bear: literal("arth"),
+        dog: literal("kanu"),
+      },
+      ipa: {},
+    }
+
+    const evalFn = Result.assert(
+      MultiTargetTranslator(lexicons, morphology, {
+        type: "multi",
+        targets: ["transliteration", "ipa"],
+      }),
+    )
+
+    const g = inflection(compound([pointer("bear"), pointer("dog")]), ["PL", "CAP"])
+    expect(evalFn(g), equals, [
+      {target: "transliteration", result: "Arthkanus"},
+      {target: "ipa", result: "arth.kanuz"},
+    ])
+  },
+
+  "applies post: regexes statelessly even with /g or /y flags across repeated runs"() {
+    const morphology: Morphology = {
+      inflections: {CAP: capitalize},
+      compound: makeCompound([]),
+      targets: {
+        dinlih: {
+          name: "dinlih",
+          column: "dinlih",
+          fallbackPolicy: {type: "require-explicit"},
+          capPolicy: "NoOp",
+          post: [
+            {pattern: /a/g, replacement: "ɑ"},
+            {pattern: /k/y, replacement: "q"},
+          ],
+        },
+      },
+    }
+    const lexicons: TargetLexicons = {
+      dinlih: {dog: literal("kana")},
+    }
+
+    const evalFn = Result.assert(
+      MultiTargetTranslator(lexicons, morphology, {
+        type: "single",
+        target: "dinlih",
+      }),
+    )
+
+    expect(evalFn(pointer("dog")), equals, [{target: "dinlih", result: "qɑnɑ"}])
+    expect(evalFn(pointer("dog")), equals, [{target: "dinlih", result: "qɑnɑ"}])
+    expect(evalFn(pointer("dog")), equals, [{target: "dinlih", result: "qɑnɑ"}])
+  },
+
+  "returns structured Failure on unknown target or cyclic fallback policy"() {
+    const morphology: Morphology = {
+      inflections: {CAP: capitalize},
+      compound: makeCompound([]),
+      targets: {
+        a: {
+          name: "a",
+          column: "a",
+          fallbackPolicy: {type: "convert-from", sourceTarget: "b"},
+          capPolicy: "NoOp",
+          post: [],
+        },
+        b: {
+          name: "b",
+          column: "b",
+          fallbackPolicy: {type: "fallback-to", sourceTarget: "a"},
+          capPolicy: "NoOp",
+          post: [],
+        },
+      },
+    }
+
+    expect(
+      MultiTargetTranslator({}, morphology, {type: "single", target: "unknown"}),
+      equals,
+      failure(which(matches(/unknown target "unknown"/))),
+    )
+    expect(
+      MultiTargetTranslator({}, morphology, {type: "single", target: "a"}),
+      equals,
+      failure(which(matches(/cyclic fallback policy: a -> b -> a/))),
+    )
+  },
+
+  "accumulates multiple target graph errors in one pass"() {
+    const morphology: Morphology = {
+      inflections: {CAP: capitalize},
+      compound: makeCompound([]),
+      targets: {
+        a: {
+          name: "a",
+          column: "a",
+          fallbackPolicy: {type: "convert-from", sourceTarget: "b"},
+          capPolicy: "NoOp",
+          post: [],
+        },
+        b: {
+          name: "b",
+          column: "b",
+          fallbackPolicy: {type: "fallback-to", sourceTarget: "a"},
+          capPolicy: "NoOp",
+          post: [],
+        },
+        c: {
+          name: "c",
+          column: "c",
+          fallbackPolicy: {type: "convert-from", sourceTarget: "missing_src"},
+          capPolicy: "NoOp",
+          post: [],
+        },
+      },
+    }
+    const result = MultiTargetTranslatorValidated(
+      {},
+      morphology,
+      {type: "multi", targets: ["unknown1", "a", "c"]},
+      {file: "morphology.yaml"},
+    )
+    expect(result.type, equals, "invalid")
+    if (result.type === "invalid") {
+      expect(
+        result.errors.map((e) => e.type),
+        equals,
+        ["unknown_target", "cyclic_fallback", "unknown_target"],
+      )
+      expect(
+        formatDiagnostics(result.errors),
+        equals,
+        [
+          'morphology.yaml: unknown target "unknown1"',
+          "morphology.yaml: cyclic fallback policy: a -> b -> a",
+          'morphology.yaml: target "c": unknown source target "missing_src"',
+        ].join("\n"),
+      )
+    }
+  },
+})

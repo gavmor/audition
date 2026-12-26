@@ -1,8 +1,10 @@
 import {expect, test, equals, which, is} from "@benchristel/taste"
+import {Diagnostic} from "./diagnostic"
 import {success, failure, Result} from "./result"
 // @ts-ignore
 import parser from "./generated/csv-parser"
 import {matches} from "./strings"
+import {invalid, valid, Validated} from "./validated"
 
 test("parseCsv", {
   "given an empty string"() {
@@ -99,6 +101,24 @@ export function parseCsv(
     return success(parser.parse(s))
   } catch (e: any) {
     return failure(e.message)
+  }
+}
+
+export function parseCsvValidated(
+  s: string,
+  file?: string,
+): Validated<Diagnostic, Array<Array<string>>> {
+  try {
+    return valid(parser.parse(s))
+  } catch (e: any) {
+    const start = e?.location?.start
+    return invalid({
+      type: "csv_parse_error",
+      message: e.message,
+      ...(file !== undefined ? {file} : {}),
+      ...(typeof start?.line === "number" ? {line: start.line} : {}),
+      ...(typeof start?.column === "number" ? {column: start.column} : {}),
+    })
   }
 }
 

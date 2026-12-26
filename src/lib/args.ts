@@ -48,6 +48,12 @@ test("parseArgs", {
       },
     )
   },
+  "parses --flag=value syntax"() {
+    expect(parseArgs(["--targets=transliteration,ipa"]), equals, {
+      positionalArgs: [],
+      options: {"-targets": "transliteration,ipa"},
+    })
+  },
 })
 
 export function parseArgs(raw: Array<string>): Args {
@@ -56,7 +62,11 @@ export function parseArgs(raw: Array<string>): Args {
     const arg = raw.shift()
     if (!arg) break
     const next = raw[0] as string | undefined
-    if (arg[0] === "-") {
+    if (arg.startsWith("--") && arg.includes("=")) {
+      const eqIdx = arg.indexOf("=")
+      const flag = arg.slice(1, eqIdx)
+      ret.options[flag] = arg.slice(eqIdx + 1)
+    } else if (arg[0] === "-") {
       const flag = arg.slice(1)
       if (next && next[0] !== "-") {
         ret.options[flag] = next

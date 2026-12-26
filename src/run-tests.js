@@ -4,6 +4,9 @@ import {
   formatTestResultsAsText,
 } from "@benchristel/taste"
 import "./main"
+import "./lib/diagnostic"
+import "./lib/validated"
+import "./multi-target.test"
 
 runTests(getAllTests())
   .then(formatTestResultsAsText)
