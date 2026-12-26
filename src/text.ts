@@ -19,6 +19,8 @@ import {
   Validated,
 } from "./lib/validated"
 import {
+  escapeHtml,
+  escapeHtmlAttr,
   formatTargetResults,
   PresentationMode,
   wrapSource,
@@ -210,6 +212,28 @@ test("formatText", {
     )
   },
 
+  "renders multi-word multi-target HTML blocks grouped by target"() {
+    const evalWord = (gloss: Gloss) => {
+      const word = serializeGloss("implicit-pointers", gloss)
+      return [
+        {target: "transliteration", result: word.toUpperCase()},
+        {target: "ipa", result: `/${word}/`},
+      ]
+    }
+    const result = _(
+      "__a b.__",
+      parseText,
+      Result.map(formatText(evalWord, {mode: "html"})),
+    )
+    expect(
+      result,
+      equals,
+      success(
+        '__<span class="au-target au-transliteration">A B.</span><span class="au-target au-ipa">/a/ /b/.</span>__',
+      ),
+    )
+  },
+
   "renders multi-target HTML spans with -s <x-out>/<x-src>"() {
     const result = _(
       "__bear#PL!__",
@@ -381,18 +405,87 @@ export const formatText =
     options: FormatTextOptions = {mode: "plain", includeSource: false},
   ) =>
   (text: Text): string => {
-    return text
-      .map((segment) =>
-        segment.translatable
-          ? formatTargetResults(evaluate(segment.gloss), {
+    if (options.mode !== "html") {
+      return text
+        .map((segment) =>
+          segment.translatable
+            ? formatTargetResults(evaluate(segment.gloss), {
+                mode: options.mode,
+                includeSource: options.includeSource,
+                source: serializeGloss("implicit-pointers", segment.gloss),
+                separator: options.separator,
+              })
+            : segment.string,
+        )
+        .join("")
+    }
+
+    const out: Array<string> = []
+    let i = 0
+    while (i < text.length) {
+      const seg = text[i]
+      if (!seg.translatable && seg.string === "__") {
+        let end = i + 1
+        while (end < text.length) {
+          const endSeg = text[end]
+          if (!endSeg.translatable && endSeg.string === "__") break
+          end++
+        }
+        if (end < text.length) {
+          const inner = text.slice(i + 1, end)
+          const evaluatedInner = inner.map((s) =>
+            s.translatable
+              ? {
+                  translatable: true as const,
+                  source: serializeGloss("implicit-pointers", s.gloss),
+                  results: evaluate(s.gloss),
+                }
+              : {translatable: false as const, string: s.string},
+          )
+          const firstMulti = evaluatedInner.find(
+            (x) => x.translatable && x.results.length > 1,
+          )
+          if (firstMulti && firstMulti.translatable) {
+            const targetNames = firstMulti.results.map((r) => r.target)
+            const renderedBlock = targetNames
+              .map((targetName, tIdx) => {
+                const body = evaluatedInner
+                  .map((item) => {
+                    if (!item.translatable) {
+                      return escapeHtml(item.string)
+                    }
+                    const entry =
+                      item.results.find((r) => r.target === targetName) ??
+                      item.results[tIdx]
+                    const val = escapeHtml(entry?.result ?? "")
+                    return options.includeSource
+                      ? wrapSource(val, item.source, {escape: true})
+                      : val
+                  })
+                  .join("")
+                const cls = escapeHtmlAttr(targetName)
+                return `<span class="au-target au-${cls}">${body}</span>`
+              })
+              .join("")
+            out.push("__", renderedBlock, "__")
+            i = end + 1
+            continue
+          }
+        }
+      }
+      out.push(
+        seg.translatable
+          ? formatTargetResults(evaluate(seg.gloss), {
               mode: options.mode,
               includeSource: options.includeSource,
-              source: serializeGloss("implicit-pointers", segment.gloss),
+              source: serializeGloss("implicit-pointers", seg.gloss),
               separator: options.separator,
             })
-          : segment.string,
+          : seg.string,
       )
-      .join("")
+      i++
+    }
+    return out.join("")
   }
 
 function parseGlossesValidated(
