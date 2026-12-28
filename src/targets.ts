@@ -67,11 +67,24 @@ export const NORMALIZATION_FORMS: ReadonlyArray<NormalizationForm> = [
   "NFKD",
 ]
 
+/**
+ * How the cells of a target's lexicon column are read. `gloss` (the default)
+ * parses each cell with the gloss grammar, so `*x` is a pointer and characters
+ * such as `( ) / . ~ ?` are errors. `verbatim` takes each cell as a literal
+ * string, which lets a column hold notation (reconstruction asterisks,
+ * uncertainty marks, alternations) exactly as a source prints it.
+ */
+export type CellMode = "gloss" | "verbatim"
+
+export const CELL_MODES: ReadonlyArray<CellMode> = ["gloss", "verbatim"]
+
 export type TargetConfig = {
   name: string
   column: string
   fallbackPolicy: FallbackPolicy
   capPolicy: CapPolicy
+  /** Set only when not the default (`gloss`). */
+  cell?: CellMode
   /**
    * Unicode normalization applied to the evaluated string just before the
    * `post` rules run. Lets rules address base letters and combining marks

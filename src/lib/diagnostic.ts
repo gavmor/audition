@@ -29,7 +29,7 @@ export type InvalidRegexDiagnostic = {
 export type InvalidTargetPolicyDiagnostic = {
   type: "invalid_target_policy"
   target: string
-  field: "column" | "capPolicy" | "fallback" | "normalize"
+  field: "column" | "capPolicy" | "fallback" | "normalize" | "cell"
   value?: string
   reason: string
   file?: string

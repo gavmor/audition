@@ -191,6 +191,30 @@ cycles, and invalid regexes are reported once, with their location.
 Curly quotes, guillemets, en/em dashes and ellipses between glosses are
 treated as punctuation, like their ASCII counterparts.
 
+### Verbatim columns
+
+By default every cell of a target's column is parsed as a gloss, so a leading
+`*` makes a pointer and `( ) / . ~ ? ,` are errors. A column that holds
+notation exactly as a source prints it (for instance a reconstructed form such
+as `*cin/cən` or `*-ŋamʔ (?)`) can opt out with `cell: verbatim`: each
+non-blank cell is then taken as a literal string.
+
+```yaml
+targets:
+  proto:
+    cell: verbatim          # gloss (default) | verbatim
+  later:
+    fallback: {convertFrom: proto}
+    post:
+      - ["^\\*", ""]        # descendants start from the printed notation
+```
+
+`verbatim` is per target and changes nothing else: fallbacks, `post` rules and
+`convertFrom` chains behave as before. It cannot be used on the `translation`
+column, which is always a gloss. Because the cell is taken whole, the usual
+gloss features (pointers, `#` inflections, `[a+b]` compounds) are not available
+in that column.
+
 In a multi-target build, `__@name gloss__` renders one target inline, and `name`
 may be any configured target, including ones that `--targets` does not list
 (those are evaluated only for such inline spans, not added to ordinary blocks).
