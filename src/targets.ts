@@ -58,14 +58,39 @@ export type PostRule = {
   replacement: string
 }
 
+export type NormalizationForm = "NFC" | "NFD" | "NFKC" | "NFKD"
+
+export const NORMALIZATION_FORMS: ReadonlyArray<NormalizationForm> = [
+  "NFC",
+  "NFD",
+  "NFKC",
+  "NFKD",
+]
+
 export type TargetConfig = {
   name: string
   column: string
   fallbackPolicy: FallbackPolicy
   capPolicy: CapPolicy
+  /**
+   * Unicode normalization applied to the evaluated string just before the
+   * `post` rules run. Lets rules address base letters and combining marks
+   * separately (e.g. Vietnamese tone marks as U+0300/U+0301/...).
+   */
+  normalize?: NormalizationForm
   inflections?: {[id: string]: Inflector}
   compound?: CompoundFn
   post: Array<PostRule>
+}
+
+/** Normalizes `input` (if a form is given) and then applies the target's post rules. */
+export function applyTargetPost(
+  config: Pick<TargetConfig, "normalize" | "post">,
+  input: string,
+): string {
+  const normalized =
+    config.normalize === undefined ? input : input.normalize(config.normalize)
+  return applyPostRules(config.post, normalized)
 }
 
 export type TargetResult<T = string> = {

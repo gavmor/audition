@@ -29,9 +29,17 @@ export type InvalidRegexDiagnostic = {
 export type InvalidTargetPolicyDiagnostic = {
   type: "invalid_target_policy"
   target: string
-  field: "column" | "capPolicy" | "fallback"
+  field: "column" | "capPolicy" | "fallback" | "normalize"
   value?: string
   reason: string
+  file?: string
+}
+
+export type InvalidRuleReferenceDiagnostic = {
+  type: "invalid_rule_reference"
+  reference: string
+  reason: string
+  context?: string
   file?: string
 }
 
@@ -122,6 +130,7 @@ export type Diagnostic =
   | MorphologySchemaErrorDiagnostic
   | InvalidRegexDiagnostic
   | InvalidTargetPolicyDiagnostic
+  | InvalidRuleReferenceDiagnostic
   | UnknownTargetDiagnostic
   | CyclicFallbackDiagnostic
   | CsvParseErrorDiagnostic
@@ -181,6 +190,13 @@ export function formatDiagnostic(diagnostic: Diagnostic): string {
           ? ` ${JSON.stringify(diagnostic.value)}`
           : ""
       return `${prefix}target "${diagnostic.target}": invalid ${diagnostic.field}${valPart}: ${diagnostic.reason}`
+    }
+    case "invalid_rule_reference": {
+      const prefix = formatLocationPrefix(diagnostic)
+      const ctx = diagnostic.context ? `${diagnostic.context}: ` : ""
+      return `${prefix}${ctx}invalid rule reference ${JSON.stringify(
+        diagnostic.reference,
+      )}: ${diagnostic.reason}`
     }
     case "unknown_target": {
       const prefix = formatLocationPrefix(diagnostic)

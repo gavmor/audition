@@ -23,7 +23,7 @@ import {
   compound as makeCompound,
 } from "./morphology"
 import {
-  applyPostRules,
+  applyTargetPost,
   OutputMode,
   requireExplicit,
   TargetConfig,
@@ -297,7 +297,7 @@ export function MultiTargetTranslatorValidated(
   function translateTarget(targetName: string, gloss: Gloss): string {
     const config = targets[targetName]
     const evaluated = evalInTarget(targetName, gloss)
-    return applyPostRules(config.post, evaluated)
+    return applyTargetPost(config, evaluated)
   }
 
   function evalInTarget(targetName: string, gloss: Gloss): string {
@@ -365,10 +365,14 @@ export function MultiTargetTranslatorValidated(
         const sourceConfig = targets[sourceName]
         const sourceLexicon = targetLexicons[sourceName] ?? {}
         const sourceReferent = sourceLexicon[lexeme]
-        if (sourceReferent != null) {
-          return applyPostRules(sourceConfig.post, evalInCurrent(sourceReferent))
-        }
-        return resolveMissingPointer(sourceName, lexeme, evalInCurrent)
+        // The source target's own post rules must run at every hop of a
+        // convertFrom chain, including when the source has no explicit stem
+        // and itself falls back or converts from a further target.
+        const resolved =
+          sourceReferent != null
+            ? evalInCurrent(sourceReferent)
+            : resolveMissingPointer(sourceName, lexeme, evalInCurrent)
+        return applyTargetPost(sourceConfig, resolved)
       }
       default:
         throw exhausted(config.fallbackPolicy)
@@ -462,6 +466,106 @@ test("MultiTargetTranslator", {
       {target: "dinlih", result: "atha \u00A0 bar"},
       {target: "ipa", result: "ɑθɑ bɑr"},
       {target: "transliteration", result: "atha bar"},
+    ])
+  },
+
+  "applies every convertFrom hop's post rules in a multi-hop chain"() {
+    const morphology: Morphology = {
+      inflections: {CAP: capitalize},
+      compound: makeCompound([]),
+      targets: {
+        base: {
+          name: "base",
+          column: "base",
+          fallbackPolicy: {type: "require-explicit"},
+          capPolicy: "ApplyCap",
+          post: [],
+        },
+        mid: {
+          name: "mid",
+          column: "mid",
+          fallbackPolicy: {type: "convert-from", sourceTarget: "base"},
+          capPolicy: "ApplyCap",
+          post: [{pattern: /tl/, replacement: "tr"}],
+        },
+        top: {
+          name: "top",
+          column: "top",
+          fallbackPolicy: {type: "convert-from", sourceTarget: "mid"},
+          capPolicy: "NoOp",
+          post: [{pattern: /r/, replacement: "ɹ"}],
+        },
+      },
+    }
+    const lexicons: TargetLexicons = {
+      base: {child: literal("tlẻ")},
+      mid: {},
+      top: {},
+    }
+    const evalAll = Result.assert(
+      MultiTargetTranslator(lexicons, morphology, {
+        type: "multi",
+        targets: ["base", "mid", "top"],
+      }),
+    )
+    expect(evalAll(pointer("child")), equals, [
+      {target: "base", result: "tlẻ"},
+      {target: "mid", result: "trẻ"},
+      {target: "top", result: "tɹẻ"},
+    ])
+  },
+
+  "normalizes before post rules and before a source target's post rules"() {
+    const morphology: Morphology = {
+      inflections: {CAP: capitalize},
+      compound: makeCompound([]),
+      targets: {
+        spelling: {
+          name: "spelling",
+          column: "translation",
+          fallbackPolicy: {type: "require-explicit"},
+          capPolicy: "ApplyCap",
+          post: [],
+        },
+        decomposed: {
+          name: "decomposed",
+          column: "decomposed",
+          fallbackPolicy: {type: "convert-from", sourceTarget: "spelling"},
+          capPolicy: "NoOp",
+          normalize: "NFD",
+          // U+0323 is the dot-below tone mark: only addressable after NFD.
+          post: [{pattern: /\u0323/, replacement: "#5"}],
+        },
+        recomposed: {
+          name: "recomposed",
+          column: "recomposed",
+          fallbackPolicy: {type: "convert-from", sourceTarget: "decomposed"},
+          capPolicy: "NoOp",
+          normalize: "NFC",
+          post: [],
+        },
+      },
+    }
+    const lexicons: TargetLexicons = {
+      spelling: {heavy: literal("nặng"), plain: literal("nang")},
+      decomposed: {},
+      recomposed: {},
+    }
+    const evalAll = Result.assert(
+      MultiTargetTranslator(lexicons, morphology, {
+        type: "multi",
+        targets: ["spelling", "decomposed", "recomposed"],
+      }),
+    )
+    expect(evalAll(pointer("heavy")), equals, [
+      {target: "spelling", result: "nặng"},
+      {target: "decomposed", result: "na#5\u0306ng"},
+      {target: "recomposed", result: "na#5\u0306ng".normalize("NFC")},
+    ])
+    expect(evalAll(pointer("plain")), equals, [
+      {target: "spelling", result: "nang"},
+      {target: "decomposed", result: "nang"},
+      {target: "recomposed", result: "nang"},
     ])
   },
 

@@ -26,6 +26,8 @@ import {
   FallbackPolicy,
   fallbackTo,
   Inflector,
+  NORMALIZATION_FORMS,
+  NormalizationForm,
   PostRule,
   requireExplicit,
   TargetConfig,
@@ -49,13 +51,16 @@ type FallbackYaml =
   | {convertFrom: string}
   | {fallbackTo: string}
 
+type PostRuleYaml = [string, string] | string
+
 type TargetYaml = {
   column: M<string>
   fallback: M<FallbackYaml>
   capPolicy: M<string>
+  normalize: M<string>
   inflections: M<{[id: string]: Array<[string, string]>}>
   compound: M<Array<[string, string, string, string]>>
-  post: M<Array<[string, string]>>
+  post: M<Array<PostRuleYaml>>
 }
 
 type MorphologyYaml = {
@@ -63,6 +68,7 @@ type MorphologyYaml = {
     [id: string]: Array<[string, string]>
   }
   compound: M<Array<[string, string, string, string]>>
+  rules: M<{[name: string]: Array<PostRuleYaml>}>
   targets: M<{[name: string]: TargetYaml}>
 }
 
@@ -72,10 +78,16 @@ const fallbackMold: Mold<FallbackYaml> = Mold.either(
   Mold.struct({fallbackTo: Mold.string}),
 )
 
+const postRuleMold: Mold<PostRuleYaml> = Mold.either(
+  Mold.tuple(Mold.string, Mold.string),
+  Mold.string,
+)
+
 const targetMold: Mold<TargetYaml> = Mold.struct({
   column: Mold.optional(Mold.string),
   fallback: Mold.optional(fallbackMold),
   capPolicy: Mold.optional(Mold.string),
+  normalize: Mold.optional(Mold.string),
   inflections: Mold.optional(
     Mold.map(Mold.array(Mold.tuple(Mold.string, Mold.string))),
   ),
@@ -84,9 +96,7 @@ const targetMold: Mold<TargetYaml> = Mold.struct({
       Mold.tuple(Mold.string, Mold.string, Mold.string, Mold.string),
     ),
   ),
-  post: Mold.optional(
-    Mold.array(Mold.tuple(Mold.string, Mold.string)),
-  ),
+  post: Mold.optional(Mold.array(postRuleMold)),
 })
 
 const mold: Mold<MorphologyYaml> = Mold.struct({
@@ -98,6 +108,7 @@ const mold: Mold<MorphologyYaml> = Mold.struct({
       Mold.tuple(Mold.string, Mold.string, Mold.string, Mold.string),
     ),
   ),
+  rules: Mold.optional(Mold.map(Mold.array(postRuleMold))),
   targets: Mold.optional(Mold.map(targetMold)),
 })
 
@@ -339,6 +350,113 @@ test("parseMorphology", {
     )
   },
 
+  "splices named rule groups into target post rules, in order"() {
+    const result = Result.assert(
+      parseMorphology(trimMargin`
+        inflections: {}
+        rules:
+          core:
+            - ["tl", "tr"]
+          stage2:
+            - "@core"
+            - ["ml", "l"]
+        targets:
+          north:
+            post:
+              - ["x", "y"]
+              - "@stage2"
+              - ["bl", "gi"]
+          south:
+            post:
+              - "@core"
+      `),
+    )
+    const patterns = (t: string) =>
+      result.targets![t].post.map((r) => [r.pattern.source, r.replacement])
+    expect(patterns("north"), equals, [
+      ["x", "y"],
+      ["tl", "tr"],
+      ["ml", "l"],
+      ["bl", "gi"],
+    ])
+    expect(patterns("south"), equals, [["tl", "tr"]])
+  },
+
+  "fails on unknown, malformed, and cyclic rule references"() {
+    const result = parseMorphologyValidated(
+      trimMargin`
+        inflections: {}
+        rules:
+          a:
+            - "@b"
+          b:
+            - "@a"
+          c:
+            - "@nope"
+            - "plain string"
+        targets:
+          t:
+            post:
+              - "@missing"
+      `,
+      {file: "morphology.yaml"},
+    )
+    expect(result.type, equals, "invalid")
+    if (result.type === "invalid") {
+      const text = formatDiagnostics(result.errors)
+      expect(text, which(matches(/rules\.b\[0\]: invalid rule reference "a": cyclic include: a -> b -> a/)))
+      expect(text, which(matches(/rules\.c\[0\]: invalid rule reference "nope": no such rule group/)))
+      expect(text, which(matches(/rules\.c\[1\]: invalid rule reference "plain string"/)))
+      expect(text, which(matches(/target "t" post\[0\]: invalid rule reference "missing": no such rule group/)))
+    }
+  },
+
+  "reports a bad regex inside a rule group once, not once per use"() {
+    const result = parseMorphologyValidated(
+      trimMargin`
+        inflections: {}
+        rules:
+          g:
+            - ["[bad", "x"]
+        targets:
+          one:
+            post: ["@g"]
+          two:
+            post: ["@g"]
+      `,
+    )
+    expect(result.type, equals, "invalid")
+    if (result.type === "invalid") {
+      expect(result.errors.length, equals, 1)
+      expect(formatDiagnostics(result.errors), which(matches(/rules\.g\[0\]: invalid regex "\[bad"/)))
+    }
+  },
+
+  "parses a target's normalize form and rejects unknown ones"() {
+    const ok = Result.assert(
+      parseMorphology(trimMargin`
+        inflections: {}
+        targets:
+          ipa:
+            normalize: NFD
+          plain: {}
+      `),
+    )
+    expect(ok.targets!.ipa.normalize, equals, "NFD")
+    expect(ok.targets!.plain.normalize, equals, undefined)
+
+    expect(
+      parseMorphology(trimMargin`
+        inflections: {}
+        targets:
+          ipa:
+            normalize: NFX
+      `),
+      equals,
+      failure(which(matches(/target "ipa": invalid normalize "NFX": expected one of NFC, NFD, NFKC, NFKD/))),
+    )
+  },
+
   "fails on invalid capPolicy"() {
     const result = parseMorphology(trimMargin`
       inflections: {}
@@ -461,15 +579,19 @@ export function parseMorphologyValidated(
   ): Validated<Diagnostic, Morphology> {
     const inflectionsV = enlivenInflections(husk.inflections, "inflections")
     const compoundV = enlivenCompound(husk.compound ?? [], "compound")
+    const groupsV = enlivenRuleGroups(husk.rules ?? {})
+    // If the groups are invalid their errors are reported once, by groupsV;
+    // targets then see no group contents rather than duplicating the errors.
+    const groups = groupsV.type === "valid" ? groupsV.value : {}
     const targetsV =
       husk.targets == null
         ? valid(undefined)
-        : enlivenTargets(husk.targets)
+        : enlivenTargets(husk.targets, groups, new Set(Object.keys(husk.rules ?? {})))
 
     return map3(
       inflectionsV,
       compoundV,
-      targetsV,
+      map2(groupsV, targetsV, (_groups, targets) => targets),
       (inflections, comp, targets): Morphology => {
         const base: Morphology = {
           inflections: {
@@ -540,14 +662,129 @@ export function parseMorphologyValidated(
     return _(compiledRules, mapValidated(compound))
   }
 
+  /**
+   * Compiles the top-level `rules:` groups. A group is an ordered list of
+   * post rules, each either a `[pattern, replacement]` pair or a string
+   * `"@other"` that splices in another group. Reports cycles and references
+   * to unknown groups once, at the group that contains them.
+   */
+  function enlivenRuleGroups(
+    raw: {[name: string]: Array<PostRuleYaml>},
+  ): Validated<Diagnostic, {[name: string]: Array<PostRule>}> {
+    const resolved = new Map<string, Validated<Diagnostic, Array<PostRule>>>()
+
+    function resolveGroup(
+      name: string,
+      stack: Array<string>,
+    ): Validated<Diagnostic, Array<PostRule>> {
+      const done = resolved.get(name)
+      if (done != null) return done
+      const inner = stack.concat(name)
+      const result = _(
+        traverse(raw[name], (entry, i) => {
+          const context = `rules.${name}[${i}]`
+          return expandRuleEntry(entry, context, {
+            rule: (pattern, replacement) =>
+              compilePostRuleValidated(pattern, replacement, {
+                context,
+                ...(file !== undefined ? {file} : {}),
+              }),
+            include: (ref) => resolveRef(ref, inner, context),
+          })
+        }),
+        mapValidated((lists) => lists.flat()),
+      )
+      resolved.set(name, result)
+      return result
+    }
+
+    function resolveRef(
+      ref: string,
+      stack: Array<string>,
+      context: string,
+    ): Validated<Diagnostic, Array<PostRule>> {
+      if (!(ref in raw)) {
+        return invalid({
+          type: "invalid_rule_reference",
+          reference: ref,
+          reason: "no such rule group",
+          context,
+          ...(file !== undefined ? {file} : {}),
+        })
+      }
+      if (stack.includes(ref)) {
+        return invalid({
+          type: "invalid_rule_reference",
+          reference: ref,
+          reason: `cyclic include: ${[...stack, ref].join(" -> ")}`,
+          context,
+          ...(file !== undefined ? {file} : {}),
+        })
+      }
+      return resolveGroup(ref, stack)
+    }
+
+    return _(
+      traverse(Object.keys(raw), (name): Validated<Diagnostic, [string, Array<PostRule>]> =>
+        _(
+          resolveGroup(name, []),
+          mapValidated((rules): [string, Array<PostRule>] => [name, rules]),
+        ),
+      ),
+      mapValidated(fromEntries),
+      dedupeErrors,
+    )
+  }
+
+  /** A shared rule group is resolved through several parents; report each problem once. */
+  function dedupeErrors<A>(v: Validated<Diagnostic, A>): Validated<Diagnostic, A> {
+    if (v.type === "valid") return v
+    const seen = new Set<string>()
+    const unique = v.errors.filter((e) => {
+      const key = JSON.stringify(e)
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+    return {type: "invalid", errors: unique as typeof v.errors}
+  }
+
+  function expandRuleEntry(
+    entry: PostRuleYaml,
+    context: string,
+    handlers: {
+      rule: (pattern: string, replacement: string) => Validated<Diagnostic, PostRule>
+      include: (ref: string) => Validated<Diagnostic, Array<PostRule>>
+    },
+  ): Validated<Diagnostic, Array<PostRule>> {
+    if (typeof entry === "string") {
+      if (!entry.startsWith("@")) {
+        return invalid({
+          type: "invalid_rule_reference",
+          reference: entry,
+          reason: 'a rule must be a [pattern, replacement] pair or a group reference like "@name"',
+          context,
+          ...(file !== undefined ? {file} : {}),
+        })
+      }
+      return handlers.include(entry.slice(1))
+    }
+    return _(
+      handlers.rule(entry[0], entry[1]),
+      mapValidated((rule) => [rule]),
+    )
+  }
+
   function enlivenTargets(
     rawTargets: {[name: string]: TargetYaml},
+    groups: {[name: string]: Array<PostRule>},
+    groupNames: Set<string>,
   ): Validated<Diagnostic, {[name: string]: TargetConfig}> {
     const entries = traverse(
       Object.entries(rawTargets),
       ([name, raw]): Validated<Diagnostic, [string, TargetConfig]> =>
         _(
-          enlivenTarget(name, raw),
+          enlivenTarget(name, raw, groups, groupNames),
           mapValidated((cfg): [string, TargetConfig] => [name, cfg]),
         ),
     )
@@ -557,6 +794,8 @@ export function parseMorphologyValidated(
   function enlivenTarget(
     name: string,
     raw: TargetYaml,
+    groups: {[name: string]: Array<PostRule>},
+    groupNames: Set<string>,
   ): Validated<Diagnostic, TargetConfig> {
     const column = raw.column ?? name
     const columnV: Validated<Diagnostic, string> =
@@ -573,13 +812,30 @@ export function parseMorphologyValidated(
 
     const fallbackV = parseFallbackPolicy(name, raw.fallback)
     const capPolicyV = parseCapPolicy(name, raw.capPolicy)
-    const postV = traverse(raw.post ?? [], ([pattern, replacement], i) =>
-      compilePostRuleValidated(pattern, replacement, {
-        target: name,
-        ruleIndex: i,
-        ...(file !== undefined ? {file} : {}),
-      }),
+    const postV = _(
+      traverse(raw.post ?? [], (entry, i) =>
+        expandRuleEntry(entry, `target "${name}" post[${i}]`, {
+          rule: (pattern, replacement) =>
+            compilePostRuleValidated(pattern, replacement, {
+              target: name,
+              ruleIndex: i,
+              ...(file !== undefined ? {file} : {}),
+            }),
+          include: (ref) =>
+            groupNames.has(ref)
+              ? valid(groups[ref] ?? [])
+              : invalid({
+                  type: "invalid_rule_reference",
+                  reference: ref,
+                  reason: "no such rule group",
+                  context: `target "${name}" post[${i}]`,
+                  ...(file !== undefined ? {file} : {}),
+                }),
+        }),
+      ),
+      mapValidated((lists) => lists.flat()),
     )
+    const normalizeV = parseNormalize(name, raw.normalize)
     const inflectionsV =
       raw.inflections == null
         ? valid(undefined)
@@ -605,11 +861,12 @@ export function parseMorphologyValidated(
     const secondHalf = map3(
       postV,
       inflectionsV,
-      compoundV,
-      (post, inflections, comp) => ({
+      map2(compoundV, normalizeV, (comp, normalize) => ({comp, normalize})),
+      (post, inflections, {comp, normalize}) => ({
         post,
         inflections,
         comp,
+        normalize,
       }),
     )
 
@@ -618,7 +875,7 @@ export function parseMorphologyValidated(
       secondHalf,
       (
         {col, fallbackPolicy, capPolicy},
-        {post, inflections, comp},
+        {post, inflections, comp, normalize},
       ): TargetConfig => {
         const config: TargetConfig = {
           name,
@@ -626,6 +883,9 @@ export function parseMorphologyValidated(
           fallbackPolicy,
           capPolicy,
           post,
+        }
+        if (normalize != null) {
+          config.normalize = normalize
         }
         if (inflections != null) {
           config.inflections = inflections
@@ -636,6 +896,23 @@ export function parseMorphologyValidated(
         return config
       },
     )
+  }
+
+  function parseNormalize(
+    targetName: string,
+    raw: M<string>,
+  ): Validated<Diagnostic, NormalizationForm | undefined> {
+    if (raw == null) return valid(undefined)
+    const form = NORMALIZATION_FORMS.find((f) => f === raw)
+    if (form != null) return valid(form)
+    return invalid({
+      type: "invalid_target_policy",
+      target: targetName,
+      field: "normalize",
+      value: raw,
+      reason: `expected one of ${NORMALIZATION_FORMS.join(", ")}`,
+      ...(file !== undefined ? {file} : {}),
+    })
   }
 
   function parseFallbackPolicy(

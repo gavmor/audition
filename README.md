@@ -155,6 +155,42 @@ boundary. The last two items in the rule array specify replacements for the matc
 `$1` is a capture group reference indicating that the vowel at the end of the
 first morpheme should be preserved.
 
+## Targets and sound changes
+
+A `targets:` block in `morphology.yaml` lets one source produce several
+outputs (`au --targets a,b,c`). Each target reads a `column` of
+`lexicon.csv`, says what to do when that column is blank (`fallback:
+require-explicit`, `{fallbackTo: other}`, or `{convertFrom: other}`), and may
+end with an ordered list of `post` rules (`[regex, replacement]`, applied
+globally, in order). `convertFrom` runs the source target's own `post` rules
+at every hop of a chain.
+
+This is enough to write a sound-change applier: keep ancestral forms in one
+column and derive each descendant as a `convertFrom` target whose `post`
+rules are the sound changes.
+
+```yaml
+rules:                      # named, reusable groups of post rules
+  shared:
+    - ["tl", "tr"]
+targets:
+  ancestral: {column: ancestral}
+  north:
+    fallback: {convertFrom: ancestral}
+    normalize: NFD          # NFC | NFD | NFKC | NFKD, applied before `post`
+    post:
+      - "@shared"           # splice a group in at this position
+      - ["bl", "gi"]
+```
+
+`normalize` lets rules address base letters and combining marks separately
+(for example, Vietnamese tone marks are U+0300, U+0301, U+0303, U+0309 and
+U+0323 after NFD). Rule groups may include other groups; unknown references,
+cycles, and invalid regexes are reported once, with their location.
+
+Curly quotes, guillemets, en/em dashes and ellipses between glosses are
+treated as punctuation, like their ASCII counterparts.
+
 ## Generator
 
 The `generator.txt` file consists of _stanzas_ separated by blank lines. Each stanza
