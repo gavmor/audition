@@ -148,39 +148,79 @@ export function translateTexts(
   const targetConfigs = morphology.targets ?? defaultTargetConfigs()
   return _(
     toOutputMode(options.targets),
-    Result.flatMap((outputMode) => {
+    Result.flatMap((requestedMode) => {
       const requestedTargets =
-        outputMode.type === "single"
-          ? [outputMode.target]
-          : outputMode.targets
+        requestedMode.type === "single"
+          ? [requestedMode.target]
+          : requestedMode.targets
+      // `__@target gloss__` may name any configured target, not only the ones
+      // rendered for ordinary spans; evaluate those as well.
+      const inlineTargets =
+        requestedMode.type === "multi"
+          ? inlineOnlyTargets(
+              texts.map(([, text]) => text),
+              requestedTargets,
+            )
+          : []
+      const evaluatedTargets = [...requestedTargets, ...inlineTargets]
+      const outputMode: Result<OutputMode, string> =
+        inlineTargets.length === 0
+          ? success(requestedMode)
+          : multiTarget(evaluatedTargets)
       return _(
-        map2(
-          loadTargetLexiconsValidated(lexicon, targetConfigs),
-          validateTargetGraphValidated(requestedTargets, targetConfigs),
-          (targetLexicons) => targetLexicons,
-        ),
-        toResult,
-        Result.mapFailure(formatDiagnostics),
-        Result.flatMap((targetLexicons) =>
+        outputMode,
+        Result.flatMap((evaluatedMode) =>
           _(
-            MultiTargetTranslator(targetLexicons, morphology, outputMode),
-            Result.map((evaluate) => {
-              const mode: PresentationMode =
-                outputMode.type === "single" ? "plain" : "html"
-              return texts.map(
-                second(
-                  formatText(evaluate, {
-                    mode,
-                    includeSource: options.includeSources,
-                  }),
-                ),
-              )
-            }),
+            map2(
+              loadTargetLexiconsValidated(lexicon, targetConfigs),
+              validateTargetGraphValidated(evaluatedTargets, targetConfigs),
+              (targetLexicons) => targetLexicons,
+            ),
+            toResult,
+            Result.mapFailure(formatDiagnostics),
+            Result.flatMap((targetLexicons) =>
+              _(
+                MultiTargetTranslator(targetLexicons, morphology, evaluatedMode),
+                Result.map((evaluate) => {
+                  const mode: PresentationMode =
+                    evaluatedMode.type === "single" ? "plain" : "html"
+                  return texts.map(
+                    second(
+                      formatText(evaluate, {
+                        mode,
+                        includeSource: options.includeSources,
+                        blockTargets: requestedTargets,
+                      }),
+                    ),
+                  )
+                }),
+              ),
+            ),
           ),
         ),
       )
     }),
   )
+}
+
+/** Targets named by `@target` prefixes in `texts` that are not already requested. */
+function inlineOnlyTargets(
+  texts: Array<Text>,
+  requested: Array<string>,
+): Array<string> {
+  const extra = new Set<string>()
+  for (const text of texts) {
+    for (const seg of text) {
+      if (
+        seg.translatable &&
+        seg.target !== undefined &&
+        !requested.includes(seg.target)
+      ) {
+        extra.add(seg.target)
+      }
+    }
+  }
+  return [...extra]
 }
 
 function tr(
@@ -438,6 +478,70 @@ targets:
           '__<span class="au-target au-dinlih">arthyn</span>\n<span class="au-target au-ipa">ɑrθɪn</span>\n<span class="au-target au-transliteration">Arthyn</span>__',
         ],
       ]),
+    )
+  },
+
+  "an @target prefix may name a configured target that --targets does not list"() {
+    const lexicon = Result.assert(
+      parseLexicon("id,translation,generator,ipa\nbear,arth,,ɑrθ\n"),
+    )
+    const morphology = Result.assert(
+      parseMorphology(`
+inflections: {}
+targets:
+  transliteration:
+    column: translation
+  ipa:
+    column: ipa
+    fallback: require-explicit
+    capPolicy: NoOp
+  shout:
+    fallback:
+      convertFrom: transliteration
+    post:
+      - ["a", "A"]
+`),
+    )
+    const text = Result.assert(
+      parseText("__bear bear__ and __@shout bear__ but __@ipa bear__"),
+    )
+
+    const result = translateTexts(lexicon, morphology, [["a.md.au", text]], {
+      includeSources: false,
+      targets: ["transliteration", "ipa"],
+    })
+    expect(
+      result,
+      equals,
+      success([
+        [
+          "a.md.au",
+          '__<span class="au-target au-transliteration">arth arth</span>\n<span class="au-target au-ipa">ɑrθ ɑrθ</span>__ and __<span class="au-target-inline au-shout">Arth</span>__ but __<span class="au-target-inline au-ipa">ɑrθ</span>__',
+        ],
+      ]),
+    )
+  },
+
+  "an @target prefix naming an unknown target is an error, not a (target??) placeholder"() {
+    const lexicon = Result.assert(parseLexicon("id,translation,generator\nbear,arth,\n"))
+    const morphology = Result.assert(
+      parseMorphology(`
+inflections: {}
+targets:
+  transliteration:
+    column: translation
+  ipa:
+    column: ipa
+`),
+    )
+    const text = Result.assert(parseText("__@nope bear__"))
+    expect(
+      translateTexts(lexicon, morphology, [["a.md.au", text]], {
+        includeSources: false,
+        targets: ["transliteration", "ipa"],
+      }),
+      equals,
+      failure(which(matches(/unknown target "nope"/))),
     )
   },
 
