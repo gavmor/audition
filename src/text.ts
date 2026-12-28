@@ -154,6 +154,15 @@ test("parse and toString", {
     )
     expect(result, equals, success("__tr-tr__"))
   },
+
+  "treats curly quotes, guillemets, dashes, and ellipsis as punctuation"() {
+    const result = _(
+      "__“a b” ‘c’ «d» e–f g—h i…__",
+      parseText,
+      Result.map(toString(() => "tr")),
+    )
+    expect(result, equals, success("__“tr tr” ‘tr’ «tr» tr–tr tr—tr tr…__"))
+  },
 })
 
 test("formatText", {
@@ -545,6 +554,15 @@ export const formatText =
     return out.join("")
   }
 
+// Runs of these characters separate glosses and are passed through untouched.
+// Besides ASCII punctuation, this includes typographic punctuation that
+// languages with curly quotes (e.g. Vietnamese prose) put directly against
+// words: single/double curly quotes, guillemets, en/em dashes, and ellipsis.
+// The characters are written as \u escapes; literal en/em dashes were not
+// matched reliably by Bun's regex engine.
+const GLOSS_SEPARATORS =
+  /([~`!@\$%&\(\)\-\=\{\}\\\|;:'",<\.>/\? \t\n\r\u2018\u2019\u201A\u201B\u201C\u201D\u201E\u201F\u00AB\u00BB\u2039\u203A\u2013\u2014\u2026]+)/
+
 function parseGlossesValidated(
   fullText: string,
   rawSegment: string,
@@ -552,9 +570,7 @@ function parseGlossesValidated(
   file?: string,
   target?: string,
 ): Array<Validated<Diagnostic, Segment>> {
-  const tokens = rawSegment.split(
-    /([~`!@\$%&\(\)\-\=\{\}\\\|;:'",<\.>/\? \t\n\r]+)/,
-  )
+  const tokens = rawSegment.split(GLOSS_SEPARATORS)
   const results: Array<Validated<Diagnostic, Segment>> = []
   let offset = baseOffset
 
