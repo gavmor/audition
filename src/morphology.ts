@@ -19,6 +19,8 @@ import {_} from "./lib/functions"
 import {M} from "./lib/maybe"
 import {
   CapPolicy,
+  CELL_MODES,
+  CellMode,
   compilePostRuleValidated,
   compileRegexValidated,
   CompoundFn,
@@ -58,6 +60,7 @@ type TargetYaml = {
   fallback: M<FallbackYaml>
   capPolicy: M<string>
   normalize: M<string>
+  cell: M<string>
   inflections: M<{[id: string]: Array<[string, string]>}>
   compound: M<Array<[string, string, string, string]>>
   post: M<Array<PostRuleYaml>>
@@ -88,6 +91,7 @@ const targetMold: Mold<TargetYaml> = Mold.struct({
   fallback: Mold.optional(fallbackMold),
   capPolicy: Mold.optional(Mold.string),
   normalize: Mold.optional(Mold.string),
+  cell: Mold.optional(Mold.string),
   inflections: Mold.optional(
     Mold.map(Mold.array(Mold.tuple(Mold.string, Mold.string))),
   ),
@@ -836,6 +840,7 @@ export function parseMorphologyValidated(
       mapValidated((lists) => lists.flat()),
     )
     const normalizeV = parseNormalize(name, raw.normalize)
+    const cellV = parseCellMode(name, raw.cell, column)
     const inflectionsV =
       raw.inflections == null
         ? valid(undefined)
@@ -861,12 +866,18 @@ export function parseMorphologyValidated(
     const secondHalf = map3(
       postV,
       inflectionsV,
-      map2(compoundV, normalizeV, (comp, normalize) => ({comp, normalize})),
-      (post, inflections, {comp, normalize}) => ({
+      map3(
+        compoundV,
+        normalizeV,
+        cellV,
+        (comp, normalize, cell) => ({comp, normalize, cell}),
+      ),
+      (post, inflections, {comp, normalize, cell}) => ({
         post,
         inflections,
         comp,
         normalize,
+        cell,
       }),
     )
 
@@ -875,7 +886,7 @@ export function parseMorphologyValidated(
       secondHalf,
       (
         {col, fallbackPolicy, capPolicy},
-        {post, inflections, comp, normalize},
+        {post, inflections, comp, normalize, cell},
       ): TargetConfig => {
         const config: TargetConfig = {
           name,
@@ -886,6 +897,9 @@ export function parseMorphologyValidated(
         }
         if (normalize != null) {
           config.normalize = normalize
+        }
+        if (cell != null) {
+          config.cell = cell
         }
         if (inflections != null) {
           config.inflections = inflections
@@ -913,6 +927,37 @@ export function parseMorphologyValidated(
       reason: `expected one of ${NORMALIZATION_FORMS.join(", ")}`,
       ...(file !== undefined ? {file} : {}),
     })
+  }
+
+  /** Returns `verbatim` when asked for, and undefined for the default `gloss`. */
+  function parseCellMode(
+    targetName: string,
+    raw: M<string>,
+    column: string,
+  ): Validated<Diagnostic, CellMode | undefined> {
+    if (raw == null) return valid(undefined)
+    const mode = CELL_MODES.find((m) => m === raw)
+    if (mode == null) {
+      return invalid({
+        type: "invalid_target_policy",
+        target: targetName,
+        field: "cell",
+        value: raw,
+        reason: `expected one of ${CELL_MODES.join(", ")}`,
+        ...(file !== undefined ? {file} : {}),
+      })
+    }
+    if (mode === "verbatim" && column === "translation") {
+      return invalid({
+        type: "invalid_target_policy",
+        target: targetName,
+        field: "cell",
+        value: raw,
+        reason: 'the "translation" column is always parsed as a gloss; use another column',
+        ...(file !== undefined ? {file} : {}),
+      })
+    }
+    return valid(mode === "gloss" ? undefined : mode)
   }
 
   function parseFallbackPolicy(

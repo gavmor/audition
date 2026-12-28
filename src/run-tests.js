@@ -7,6 +7,7 @@ import "./main"
 import "./lib/diagnostic"
 import "./lib/validated"
 import "./multi-target.test"
+import "./verbatim-cells.test"
 
 runTests(getAllTests())
   .then(formatTestResultsAsText)

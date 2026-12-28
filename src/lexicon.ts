@@ -30,7 +30,7 @@ import {
   valid,
   Validated,
 } from "./lib/validated"
-import {TargetConfig} from "./targets"
+import {CellMode, TargetConfig} from "./targets"
 
 const REQUIRED_COLUMNS = ["id", "translation", "generator"]
 
@@ -561,6 +561,8 @@ function parseLexicalGlossValidated(
 
 export type LoadTargetColumnOptions = {
   required?: boolean
+  /** `verbatim`: take each cell as a literal string instead of parsing it as a gloss. */
+  cell?: CellMode
 }
 
 export type TargetLexicons = {
@@ -785,6 +787,9 @@ export function loadTargetColumnValidated(
     (lexeme): Validated<Diagnostic, [string, Gloss] | undefined> => {
       const raw = lexeme.userColumns[userColIdx] ?? ""
       if (isBlank(raw)) return valid(undefined)
+      if (options.cell === "verbatim") {
+        return valid([lexeme.id, literal(raw)])
+      }
       return _(
         parseLexicalGlossValidated(raw, {
           lexemeId: lexeme.id,
@@ -832,6 +837,7 @@ export function loadTargetLexiconsValidated(
       _(
         loadTargetColumnValidated(lexicon, config.column, {
           target: name,
+          ...(config.cell !== undefined ? {cell: config.cell} : {}),
           ...(options.file !== undefined ? {file: options.file} : {}),
         }),
         mapValidated((idx): [string, LexiconIndex] => [name, idx]),
