@@ -191,6 +191,11 @@ cycles, and invalid regexes are reported once, with their location.
 Curly quotes, guillemets, en/em dashes and ellipses between glosses are
 treated as punctuation, like their ASCII counterparts.
 
+In a multi-target build, `__@name gloss__` renders one target inline, and `name`
+may be any configured target, including ones that `--targets` does not list
+(those are evaluated only for such inline spans, not added to ordinary blocks).
+An unknown name is an error.
+
 ## Generator
 
 The `generator.txt` file consists of _stanzas_ separated by blank lines. Each stanza

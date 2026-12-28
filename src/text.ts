@@ -421,6 +421,12 @@ export type FormatTextOptions = {
   mode: PresentationMode
   includeSource?: boolean
   separator?: string
+  /**
+   * In html mode: the targets rendered for ordinary `__gloss__` spans. The
+   * evaluator may also supply other targets, which are then only reachable
+   * through an `__@target gloss__` span. Defaults to every evaluated target.
+   */
+  blockTargets?: Array<string>
 }
 
 export const toString =
@@ -455,6 +461,12 @@ export const formatText =
         .join("")
     }
 
+    const blockTargets = options.blockTargets
+    const forBlock = (results: TargetResults): TargetResults =>
+      blockTargets === undefined
+        ? results
+        : results.filter((r) => blockTargets.includes(r.target))
+
     const out: Array<string> = []
     let i = 0
     while (i < text.length) {
@@ -473,7 +485,10 @@ export const formatText =
               ? {
                   translatable: true as const,
                   source: serializeGloss("implicit-pointers", s.gloss),
-                  results: evaluate(s.gloss),
+                  results:
+                    s.target !== undefined
+                      ? evaluate(s.gloss)
+                      : forBlock(evaluate(s.gloss)),
                 }
               : {translatable: false as const, string: s.string},
           )
@@ -539,7 +554,7 @@ export const formatText =
           ? formatTargetResults(
               seg.target !== undefined
                 ? evaluate(seg.gloss).filter((r) => r.target === seg.target)
-                : evaluate(seg.gloss),
+                : forBlock(evaluate(seg.gloss)),
               {
                 mode: options.mode,
                 includeSource: options.includeSource,
